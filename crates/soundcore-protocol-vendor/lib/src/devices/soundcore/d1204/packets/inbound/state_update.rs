@@ -10,7 +10,8 @@ use crate::devices::soundcore::{
         macros::state_update_packet_module,
         packet::{self, Command, inbound::FromPacketBody, outbound::ToPacket},
         structures::{
-            BatteryLevel, CaseBatteryLevel, DualBattery, EqualizerConfiguration, IsBatteryCharging,
+            BatteryLevel, CaseBatteryLevel, DualBattery, DualFirmwareVersion,
+            EqualizerConfiguration, FirmwareVersion, IsBatteryCharging, SerialNumber,
             SingleBattery, TwsStatus, VolumeAdjustments,
         },
     },
@@ -41,6 +42,9 @@ pub struct D1204StateUpdatePacket {
     pub sound_modes: d1204::structures::SoundModes,
     pub spatial_audio: d1204::structures::SpatialAudio,
     pub equalizer_configuration: EqualizerConfiguration<1, 8, -120, 134, 1>,
+    pub firmware_version_left: Option<FirmwareVersion>,
+    pub firmware_version_right: Option<FirmwareVersion>,
+    pub serial_number: SerialNumber,
 }
 
 impl Default for D1204StateUpdatePacket {
@@ -52,6 +56,24 @@ impl Default for D1204StateUpdatePacket {
             sound_modes: Default::default(),
             spatial_audio: Default::default(),
             equalizer_configuration: Default::default(),
+            firmware_version_left: None,
+            firmware_version_right: None,
+            serial_number: SerialNumber::default(),
+        }
+    }
+}
+
+impl D1204StateUpdatePacket {
+    /// Tags 5 and 6 arrive as independent TLV records, one per earbud, so each
+    /// side is tracked separately and only folded into the shared
+    /// `DualFirmwareVersion` shape here. The state field is not optional, so a
+    /// packet carrying neither tag falls back to the default.
+    pub fn dual_firmware_version(&self) -> DualFirmwareVersion {
+        match (self.firmware_version_left, self.firmware_version_right) {
+            (Some(left), Some(right)) => DualFirmwareVersion::Both { left, right },
+            (Some(left), None) => DualFirmwareVersion::LeftOnly(left),
+            (None, Some(right)) => DualFirmwareVersion::RightOnly(right),
+            (None, None) => DualFirmwareVersion::default(),
         }
     }
 }
@@ -86,6 +108,27 @@ fn apply_tlv<'a, E: ParseError<&'a [u8]> + ContextError<&'a [u8]>>(
         }
         3 => apply_battery_side(&mut packet.battery.left, tlv.value),
         4 => apply_battery_side(&mut packet.battery.right, tlv.value),
+        // Tags 5 and 6 are the per-earbud firmware, 5 ASCII bytes in "MM.mm"
+        // form - captured from a Liberty 5 Pro Max as 5 = 6 = "05.54".
+        5 => {
+            if let Ok((_, version)) = FirmwareVersion::take::<E>(tlv.value) {
+                packet.firmware_version_left = Some(version);
+            }
+        }
+        6 => {
+            if let Ok((_, version)) = FirmwareVersion::take::<E>(tlv.value) {
+                packet.firmware_version_right = Some(version);
+            }
+        }
+        // Tag 7 is 17 bytes: 16 ASCII serial characters plus a NUL terminator
+        // ("1204007F1D4ED5C8\0"). SerialNumber::take demands exactly 16
+        // alphanumeric bytes and rejects the NUL, so cut at the first zero.
+        7 => {
+            let trimmed = tlv.value.split(|byte| *byte == 0).next().unwrap_or_default();
+            if let Ok((_, serial_number)) = SerialNumber::take::<E>(trimmed) {
+                packet.serial_number = serial_number;
+            }
+        }
         8 => {
             if let Some(&value) = tlv.value.last() {
                 packet.case_battery_level = CaseBatteryLevel(BatteryLevel(value.min(100)));
@@ -151,20 +194,17 @@ fn apply_tlv<'a, E: ParseError<&'a [u8]> + ContextError<&'a [u8]>>(
                 packet.spatial_audio = spatial;
             }
         }
+        // TLV 46 is a capability mask, not the current mode. Across 11 state
+        // packets captured from a Liberty 5 Pro Max it stayed constant at 0x63
+        // while TLV 36 moved over 0/1/2 as the mode was actually changed.
+        //
+        // This arm used to derive `ambient_sound_mode` from the mask. Because
+        // 46 is parsed after 36, and 0x63 & 0x01 != 0, it overwrote the real
+        // mode with NoiseCanceling on every refresh - so the UI reported ANC
+        // whatever the earbuds were doing. Leave the mode to TLV 36.
         46 => {
             if let Some(&mask) = tlv.value.first() {
                 packet.sound_modes.is_adaptive_selected = mask & 0x08 != 0;
-                packet.sound_modes.ambient_sound_mode = if mask & 0x01 != 0 {
-                    AmbientSoundMode::NoiseCanceling
-                } else if mask & 0x02 != 0 {
-                    AmbientSoundMode::Transparency
-                } else if mask & 0x08 != 0 {
-                    AmbientSoundMode::Adaptive
-                } else if mask & 0x04 != 0 {
-                    AmbientSoundMode::Normal
-                } else {
-                    packet.sound_modes.ambient_sound_mode
-                };
             }
         }
         _ => {}
@@ -352,6 +392,8 @@ mod tests {
         let mut body = tlv(250, &[1, 2, 3]);
         body.extend(tlv(2, &[1]));
         body.extend(tlv(99, &[4, 5]));
+        // The mode comes from tag 36; 46 is only a capability mask.
+        body.extend(tlv(36, &[0, 0, 0]));
         body.extend(tlv(46, &[0x04]));
         let packet = parse(&body);
         assert!(packet.tws_status.is_connected);
@@ -384,11 +426,28 @@ mod tests {
     #[test]
     fn adaptive_sound_mode_bit_is_extracted() {
         let packet = parse(&tlv(46, &[0x08]));
-        assert_eq!(
-            packet.sound_modes.ambient_sound_mode,
-            AmbientSoundMode::Adaptive
-        );
         assert!(packet.sound_modes.is_adaptive_selected);
+    }
+
+    /// TLV 46 is a capability mask, so it must not move the current mode -
+    /// TLV 36 owns that. Regression guard: real hardware sends 46 = 0x63
+    /// constantly, and 0x63 & 0x01 used to force NoiseCanceling over whatever
+    /// 36 reported, on every state refresh.
+    #[test]
+    fn capability_mask_does_not_override_current_sound_mode() {
+        for (tag36, expected) in [
+            (0u8, AmbientSoundMode::Normal),
+            (1, AmbientSoundMode::NoiseCanceling),
+            (2, AmbientSoundMode::Transparency),
+        ] {
+            let mut body = tlv(36, &[tag36, 0, 0]);
+            body.extend(tlv(46, &[0x63]));
+            let packet = parse(&body);
+            assert_eq!(
+                packet.sound_modes.ambient_sound_mode, expected,
+                "tag 36 = {tag36} should win over the 0x63 capability mask"
+            );
+        }
     }
 
     #[test]

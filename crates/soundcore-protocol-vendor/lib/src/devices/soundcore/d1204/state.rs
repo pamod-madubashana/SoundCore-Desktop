@@ -3,7 +3,10 @@ use openscq30_lib_macros::Has;
 use crate::devices::soundcore::{
     common::{
         state::Update,
-        structures::{CaseBatteryLevel, DualBattery, EqualizerConfiguration, TwsStatus},
+        structures::{
+            CaseBatteryLevel, DualBattery, DualFirmwareVersion, EqualizerConfiguration,
+            SerialNumber, TwsStatus,
+        },
     },
     d1204::{self, packets::inbound::D1204StateUpdatePacket},
 };
@@ -16,10 +19,15 @@ pub struct D1204State {
     equalizer_configuration: EqualizerConfiguration<1, 8, -120, 134, 1>,
     sound_modes: d1204::structures::SoundModes,
     spatial_audio: d1204::structures::SpatialAudio,
+    serial_number: SerialNumber,
+    firmware_version: DualFirmwareVersion,
 }
 
 impl D1204State {
     pub fn new(packet: D1204StateUpdatePacket) -> Self {
+        // Computed before the struct literal, which moves fields out of the
+        // packet that this borrows.
+        let firmware_version = packet.dual_firmware_version();
         Self {
             tws_status: packet.tws_status,
             battery: packet.battery,
@@ -27,6 +35,8 @@ impl D1204State {
             equalizer_configuration: packet.equalizer_configuration,
             sound_modes: packet.sound_modes,
             spatial_audio: packet.spatial_audio,
+            serial_number: packet.serial_number,
+            firmware_version,
         }
     }
 }

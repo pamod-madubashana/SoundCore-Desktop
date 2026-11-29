@@ -34,6 +34,14 @@ use crate::{
     util::AbortOnDropHandle,
 };
 
+/// Total budget for establishing an RFCOMM connection. Kept below the 10s
+/// timeout the worker wraps `connect` in, so this inner timeout is what fires
+/// and callers see `TimedOut { action: "connect" }` rather than a bare elapse.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+/// Delay between `connect_profile` attempts. With the budget above this allows
+/// roughly four attempts per connect instead of the two a 3s delay permitted.
+const CONNECT_RETRY_DELAY: Duration = Duration::from_secs(2);
+
 pub struct BluerRfcommBackend {
     session: Session,
 }
@@ -167,19 +175,22 @@ impl RfcommBackend for BluerRfcommBackend {
             })
             .await?;
 
-        let timeout = Instant::now().checked_add(Duration::from_secs(5)).unwrap();
+        let timeout = Instant::now().checked_add(CONNECT_TIMEOUT).unwrap();
         debug!("connecting");
         let stream = loop {
             select! {
-                res = async {
+                // The retry delay lives inside this future rather than in the
+                // branch body so that `select!` keeps polling the accept branch
+                // while we wait. With the sleep in the body, an inbound RFCOMM
+                // request arriving mid-delay went unaccepted until the delay
+                // elapsed, which could burn the whole connect budget.
+                () = async {
                     trace!("connect_profile");
-                    device.connect_profile(&uuid).await
-                } => {
-                    if let Err(err)=res{
+                    if let Err(err) = device.connect_profile(&uuid).await {
                         warn!("connect profile failed: {err:?}");
                     }
-                    tokio::time::sleep(Duration::from_secs(3)).await;
-                }
+                    tokio::time::sleep(CONNECT_RETRY_DELAY).await;
+                } => {}
                 req = rfcomm_handle.next() => {
                     let req = req.unwrap();
                     if req.device() == device.address() {

@@ -1249,7 +1249,15 @@ impl Render for RootView {
             .overflow_hidden()
             .text_color(theme::foreground())
             .text_size(px(14.))
-            .font_family("Segoe UI")
+            // Segoe UI ships with Windows only; naming it on Linux fails the
+            // lookup for every weight and falls back per-glyph. gpui resolves
+            // real family names only - the generic "sans-serif" alias also
+            // misses - so name the font fontconfig resolves sans-serif to here.
+            .font_family(if cfg!(windows) {
+                "Segoe UI"
+            } else {
+                "Noto Sans"
+            })
             // Dark diagonal base + orange/blue radial glows + panel sheen,
             // transparent outside rx=28 (matches *_window.svg).
             .child(

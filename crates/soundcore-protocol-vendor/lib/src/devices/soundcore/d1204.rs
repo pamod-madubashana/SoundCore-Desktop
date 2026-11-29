@@ -29,9 +29,13 @@ soundcore_device!(
         builder.module_collection().add_state_update();
 
         builder.d1204_battery();
+        builder.d1204_dual_connections_status();
         builder.d1204_sound_modes();
         builder.d1204_spatial_audio();
         builder.d1204_equalizer().await;
+        // Read-only Information rows in CategoryId::DeviceInformation, fed
+        // entirely from TLV tags 5/6/7 of the Command([1,1]) state packet.
+        builder.serial_number_and_dual_firmware_version();
     },
     {
         HashMap::from([(

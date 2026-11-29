@@ -631,6 +631,7 @@ pub fn open_url(url: String) {
 }
 
 /// Hide the main window with the slide animation. Must run on the GPUI main thread.
+#[cfg(windows)]
 pub fn hide_window_now(cx: &mut App) {
     cancel_pending_hide();
     let handle = *main_window().lock().unwrap();
@@ -641,7 +642,55 @@ pub fn hide_window_now(cx: &mut App) {
     }
 }
 
+/// Hide the main window by destroying its surface.
+///
+/// Wayland has no client-side hide: the only way to take a window off screen is
+/// to drop it. `shell::show`/`set_pos` are no-ops on Linux for the same reason,
+/// so the Windows show/animate path cannot be reused here.
+#[cfg(not(windows))]
+pub fn hide_window_now(cx: &mut App) {
+    cancel_pending_hide();
+    state().auto_hide_armed.store(false, Ordering::SeqCst);
+    let handle = main_window().lock().unwrap().take();
+    if let Some(h) = handle {
+        let _ = h.update(cx, |_, window, _| window.remove_window());
+    }
+}
+
+/// Show the main window by creating it. Mapping the surface *is* showing it.
+#[cfg(not(windows))]
+pub fn show_window_now(cx: &mut App) {
+    cancel_pending_hide();
+    if main_window().lock().unwrap().is_some() {
+        return; // already on screen
+    }
+    let epoch = state().show_epoch.load(Ordering::SeqCst);
+    match open_main_window(cx) {
+        Ok(h) => {
+            let _ = h.update(cx, |view, window, cx| {
+                view.begin_device_entrance();
+                view.focus_handle.focus(window, cx);
+                window.activate_window();
+            });
+        }
+        Err(err) => {
+            tracing::error!("failed to open main window: {err:#}");
+            return;
+        }
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(AUTO_HIDE_ARM_DELAY).await;
+        let _ = cx.update(|_| {
+            if epoch == state().show_epoch.load(Ordering::SeqCst) {
+                state().auto_hide_armed.store(true, Ordering::SeqCst);
+            }
+        });
+    })
+    .detach();
+}
+
 /// Show the main window with the slide animation. Must run on the GPUI main thread.
+#[cfg(windows)]
 pub fn show_window_now(cx: &mut App) {
     cancel_pending_hide();
     let epoch = state().show_epoch.load(Ordering::SeqCst);
@@ -958,6 +1007,7 @@ fn load_tray_icon() -> Option<Icon> {
     Icon::from_rgba(rgba, info.width, info.height).ok()
 }
 
+#[cfg(windows)]
 fn toggle_window(cx: &mut App) {
     let handle = *main_window().lock().unwrap();
     let Some(h) = handle else { return };
@@ -968,6 +1018,18 @@ fn toggle_window(cx: &mut App) {
         .update(cx, |_, window, _| shell::is_visible(window))
         .unwrap_or(false);
     if visible {
+        hide_window_now(cx);
+    } else {
+        show_window_now(cx);
+    }
+}
+
+/// On Linux the window only exists while it is on screen, so its presence is
+/// the visibility flag. `shell::is_visible` is a stub returning `false` there,
+/// which would make every toggle a show.
+#[cfg(not(windows))]
+fn toggle_window(cx: &mut App) {
+    if main_window().lock().unwrap().is_some() {
         hide_window_now(cx);
     } else {
         show_window_now(cx);
@@ -1081,7 +1143,7 @@ fn open_main_window(cx: &mut App) -> gpui::Result<gpui::WindowHandle<ui::RootVie
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
             focus: false,
-            show: false,             // hidden until tray/UI shows it
+            show: false,             // hidden until tray/UI shows it (Windows only; ignored on Linux)
             kind: WindowKind::PopUp, // skip-taskbar + no decorations on Windows
             is_movable: false,
             is_resizable: false,
@@ -1262,6 +1324,17 @@ pub fn run() {
     gpui_platform::application().run(|cx: &mut App| {
         spawn_auto_detect(cx);
         setup_tray(cx);
+        // Hiding on Linux destroys the window (Wayland has no client-side
+        // hide), and the default quit mode off macOS is LastWindowClosed -
+        // which would make the first hide terminate the whole tray app. A tray
+        // app exits only via its own Quit item.
+        #[cfg(not(windows))]
+        cx.set_quit_mode(gpui::QuitMode::Explicit);
+        // Windows opens the window up front and keeps it hidden via `show:
+        // false`. That field is ignored on Linux, where mapping the surface is
+        // what shows it - so opening here would pop the UI open uninvited.
+        // `show_window_now` creates it on demand instead.
+        #[cfg(windows)]
         if let Err(err) = open_main_window(cx) {
             tracing::error!("failed to open main window: {err:#}");
         }
