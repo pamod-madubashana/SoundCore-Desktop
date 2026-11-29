@@ -1143,7 +1143,7 @@ fn open_main_window(cx: &mut App) -> gpui::Result<gpui::WindowHandle<ui::RootVie
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
             focus: false,
-            show: false,             // hidden until tray/UI shows it (Windows only; ignored on Linux)
+            show: false, // hidden until tray/UI shows it (Windows only; ignored on Linux)
             kind: WindowKind::PopUp, // skip-taskbar + no decorations on Windows
             is_movable: false,
             is_resizable: false,

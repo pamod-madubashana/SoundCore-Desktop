@@ -514,7 +514,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let body = serde_json::json!({
-            "tag_name": "v1.9.0",
+            "tag_name": "v99.0.0",
             "assets": [
                 {
                     "name": ASSET_NAME,
@@ -553,7 +553,7 @@ mod tests {
         }
         server.join().unwrap();
 
-        assert_eq!(info.latest_version, "1.9.0");
+        assert_eq!(info.latest_version, "99.0.0");
         assert_eq!(info.download_url, format!("http://{addr}/update.exe"));
         assert_eq!(info.installer_url, format!("http://{addr}/installer.exe"));
     }

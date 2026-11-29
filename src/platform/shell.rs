@@ -65,10 +65,7 @@ pub fn show(window: &Window) {
 /// transparent corners. The region is aligned with the client area that the
 /// baked background PNG masks.
 #[cfg(windows)]
-unsafe fn apply_rounded_region(
-    hwnd: windows::Win32::Foundation::HWND,
-    window: &Window,
-) {
+unsafe fn apply_rounded_region(hwnd: windows::Win32::Foundation::HWND, window: &Window) {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
     use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
@@ -76,9 +73,7 @@ unsafe fn apply_rounded_region(
     let mut outer = RECT::default();
     let mut client = RECT::default();
     unsafe {
-        if GetWindowRect(hwnd, &mut outer).is_err()
-            || GetClientRect(hwnd, &mut client).is_err()
-        {
+        if GetWindowRect(hwnd, &mut outer).is_err() || GetClientRect(hwnd, &mut client).is_err() {
             return;
         }
     }

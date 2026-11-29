@@ -55,9 +55,7 @@ pub fn render(
     ] {
         let rows: Vec<gpui::Stateful<gpui::Div>> = ids
             .iter()
-            .filter_map(|id| {
-                button_row(&view, &mac, id, s, open.as_deref() == Some(*id))
-            })
+            .filter_map(|id| button_row(&view, &mac, id, s, open.as_deref() == Some(*id)))
             .collect();
         if rows.is_empty() {
             continue;
@@ -99,12 +97,7 @@ pub fn render(
                 .justify_center()
                 .border_b_1()
                 .border_color(theme::border_medium())
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(12.))
-                        .child(back_button(&view)),
-                )
+                .child(div().absolute().left(px(12.)).child(back_button(&view)))
                 .child(
                     div()
                         .text_size(px(15.))
@@ -190,10 +183,7 @@ fn button_row(
         .get("value")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let optional = value
-        .get("type")
-        .and_then(Value::as_str)
-        == Some("optionalSelect");
+    let optional = value.get("type").and_then(Value::as_str) == Some("optionalSelect");
     let mut options: Vec<(String, String)> = data::select_entries(s, id);
     if optional && !options.iter().any(|(oid, _)| oid.is_empty()) {
         options.push((String::new(), "None".into()));
@@ -241,12 +231,12 @@ fn button_row(
                     let view = view_toggle.clone();
                     let id = id_toggle.clone();
                     view.update(cx, move |root, cx| {
-                        root.button_dropdown = if root.button_dropdown.as_deref() == Some(id.as_str())
-                        {
-                            None
-                        } else {
-                            Some(id.clone())
-                        };
+                        root.button_dropdown =
+                            if root.button_dropdown.as_deref() == Some(id.as_str()) {
+                                None
+                            } else {
+                                Some(id.clone())
+                            };
                         cx.notify();
                     });
                 })
@@ -301,8 +291,11 @@ fn button_row(
             )
             .with_spring(
                 drop_key,
-                SpringAnimation::new(SpringConfig::new(300.0, 28.0, 1.0))
-                    .to(if expanded { target } else { 0.0 }),
+                SpringAnimation::new(SpringConfig::new(300.0, 28.0, 1.0)).to(if expanded {
+                    target
+                } else {
+                    0.0
+                }),
                 move |this, h| {
                     let ratio = (h / target).clamp(0.0, 1.0);
                     this.h(px(h)).opacity(ratio)

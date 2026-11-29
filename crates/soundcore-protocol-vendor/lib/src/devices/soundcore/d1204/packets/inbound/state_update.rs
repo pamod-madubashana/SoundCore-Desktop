@@ -124,7 +124,11 @@ fn apply_tlv<'a, E: ParseError<&'a [u8]> + ContextError<&'a [u8]>>(
         // ("1204007F1D4ED5C8\0"). SerialNumber::take demands exactly 16
         // alphanumeric bytes and rejects the NUL, so cut at the first zero.
         7 => {
-            let trimmed = tlv.value.split(|byte| *byte == 0).next().unwrap_or_default();
+            let trimmed = tlv
+                .value
+                .split(|byte| *byte == 0)
+                .next()
+                .unwrap_or_default();
             if let Ok((_, serial_number)) = SerialNumber::take::<E>(trimmed) {
                 packet.serial_number = serial_number;
             }
