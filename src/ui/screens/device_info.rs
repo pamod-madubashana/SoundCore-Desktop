@@ -84,12 +84,7 @@ pub fn render(
                 .justify_center()
                 .border_b_1()
                 .border_color(theme::border_medium())
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(12.))
-                        .child(back_button(&view)),
-                )
+                .child(div().absolute().left(px(12.)).child(back_button(&view)))
                 .child(
                     div()
                         .text_size(px(15.))
