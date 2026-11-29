@@ -5,6 +5,22 @@ on:
     branches: [main]
 
 jobs:
+  format:
+    name: Rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -34,9 +50,6 @@ jobs:
             libasound2-dev \
             libxcb1-dev \
             libx11-dev
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
 
       - name: Test protocol library
         run: cargo test --manifest-path crates/soundcore-protocol-vendor/lib/Cargo.toml --lib
