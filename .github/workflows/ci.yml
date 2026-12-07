@@ -78,6 +78,14 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Protocol crates and the app share one cache per OS; key on the
+          # lockfile so gpui/zed git deps only rebuild when they move.
+          shared-key: "ci-test"
+          cache-on-failure: true
+
       - name: Install native dependencies (Linux only)
         if: runner.os == 'Linux'
         run: |
