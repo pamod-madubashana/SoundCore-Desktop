@@ -14,7 +14,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        # ubuntu-24.04 pins glibc 2.39 (Ubuntu 24.04 / Linux Mint 22 floor).
+        # ubuntu-latest moves forward and produced binaries that fail to load
+        # on Mint with `GLIBC_2.43 not found`.
+        os: [windows-latest, ubuntu-24.04]
 
     steps:
       - uses: actions/checkout@v4
@@ -34,10 +37,12 @@ jobs:
             libglib2.0-dev \
             libgtk-3-dev \
             libxkbcommon-dev \
+            libxkbcommon-x11-dev \
             libwayland-dev \
             libasound2-dev \
             libxcb1-dev \
             libx11-dev \
+            libsqlite3-dev \
             rpm \
             elfutils
 
@@ -59,6 +64,20 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release
+
+      - name: Verify Linux glibc ceiling (Mint 22 / Ubuntu 24.04 = 2.39)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -e
+          max="$(objdump -T target/release/soundcore-desktop | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)"
+          ver="${max#GLIBC_}"
+          echo "Highest GLIBC symbol: $max"
+          # Fail if ver > 2.39 under version sort.
+          if [ "$(printf '%s\n' '2.39' "$ver" | sort -V | tail -1)" != "2.39" ]; then
+            echo "::error::Binary requires GLIBC_$ver; exceeds glibc 2.39 floor (Linux Mint 22)"
+            exit 1
+          fi
 
       - name: Resolve version
         id: ver
@@ -138,7 +157,7 @@ jobs:
             " Native desktop tray app that mirrors Soundcore earbud settings" \
             " (gaming mode, ANC, EQ) — fetch-only on connect, live controls" \
             " from the tray." \
-            "Depends: libgtk-3-0, libasound2t64 | libasound2, libxcb1, libx11-6, libxkbcommon0, libwayland-client0" \
+            "Depends: libgtk-3-0, libasound2t64 | libasound2, libxcb1, libx11-6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libsqlite3-0" \
             > "$DEBROOT/DEBIAN/control"
           find "$DEBROOT" -type f -exec chmod 644 {} +
           chmod 755 "$DEBROOT/usr/bin/soundcore-desktop"

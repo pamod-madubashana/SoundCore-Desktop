@@ -16,11 +16,12 @@ gpui = { git = "https://github.com/zed-industries/zed", features = ["hot-reload"
 # builds with no display backend: windows are never mapped, no display library
 # is even loaded, and the app runs headless with an unreachable UI.
 #
-# `x11` is deliberately not enabled: it additionally needs libxkbcommon-x11-dev,
-# which is not a build dependency we want to require. Add it back (together with
-# that package) if an X11 session must be supported.
+# `x11` is required alongside `wayland`: sessions such as Linux Mint/Cinnamon
+# default to X11, and without an x11 backend no window can map there.
+# Build needs libxkbcommon-x11-dev.
 gpui_platform = { git = "https://github.com/zed-industries/zed", features = [
     "wayland",
+    "x11",
 ] }
 tray-icon = { version = "0.26", default-features = false, features = ["ksni"] }
 png = "0.18"
@@ -64,6 +65,9 @@ windows = { version = "0.62", features = [
 bluer = { version = "0.17", features = ["bluetoothd"] }
 
 [build-dependencies]
+# Windows-only (build.rs embeds the exe icon under cfg(windows)); listing it
+# unconditionally trips cargo's unused-dependency lint on Linux builds.
+[target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
 
 [profile.release]
