@@ -1276,6 +1276,21 @@ fn spawn_auto_detect(cx: &App) {
 pub fn run() {
     init_logging();
 
+    // Second launch on Linux: signal the primary to toggle its window and exit.
+    // Must run before worker/config side effects so menu re-clicks stay cheap.
+    #[cfg(target_os = "linux")]
+    match platform::single_instance::init() {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(err) => {
+            tracing::warn!("single-instance guard failed: {err}; continuing without IPC");
+        }
+    }
+
+    // `--hidden` (XDG autostart): start background-only. Interactive launches
+    // (menu/terminal, no flag) show the window — needed without a system tray.
+    let launch_hidden = std::env::args().any(|a| a == "--hidden");
+
     // Fix a subsecond/dx bug on Windows x64 that crashes the app on every hot patch.
     // The patch DLL's redirect thunks for unchanged functions are `mov rax, <addr>; jmp rax`.
     // Clobbering RAX breaks `_chkstk`, which takes the stack-probe size in RAX, so patched
@@ -1321,9 +1336,12 @@ pub fn run() {
 
     updater::cleanup_old_exe();
 
-    gpui_platform::application().run(|cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
         spawn_auto_detect(cx);
         setup_tray(cx);
+        // Menu/second-launch IPC: hop toggle requests onto the main thread.
+        #[cfg(target_os = "linux")]
+        spawn_single_instance_poll(cx);
         // Hiding on Linux destroys the window (Wayland has no client-side
         // hide), and the default quit mode off macOS is LastWindowClosed -
         // which would make the first hide terminate the whole tray app. A tray
@@ -1338,9 +1356,18 @@ pub fn run() {
         if let Err(err) = open_main_window(cx) {
             tracing::error!("failed to open main window: {err:#}");
         }
+        // Interactive Linux launch (no --hidden): show the UI. Windows keeps
+        // tray-only startup (window already open, held hidden).
+        #[cfg(not(windows))]
+        let show_on_launch = !launch_hidden;
+        #[cfg(windows)]
+        let show_on_launch = {
+            let _ = launch_hidden;
+            false
+        };
         // SOUNDCORE_AUTOSHOW=1: show immediately (screenshot/dev loop).
         // Keeps focus so focus-loss auto-hide won't race the capture.
-        if std::env::var("SOUNDCORE_AUTOSHOW").is_ok() {
+        if show_on_launch || std::env::var("SOUNDCORE_AUTOSHOW").is_ok() {
             cx.spawn(async move |cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(300))
@@ -1355,6 +1382,26 @@ pub fn run() {
             cx.activate(false);
         }
     });
+}
+
+/// Drain single-instance IPC and toggle the main window on the GPUI thread.
+#[cfg(target_os = "linux")]
+fn spawn_single_instance_poll(cx: &mut App) {
+    use platform::single_instance::ControlMsg;
+
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+            let toggle =
+                platform::single_instance::try_recv().any(|msg| matches!(msg, ControlMsg::Toggle));
+            if toggle {
+                let _ = cx.update(|cx| toggle_window(cx));
+            }
+        }
+    })
+    .detach();
 }
 
 // ---- logging (ported from Tauri shell) ----
