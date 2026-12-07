@@ -1369,9 +1369,32 @@ pub fn run() {
         // Keeps focus so focus-loss auto-hide won't race the capture.
         if show_on_launch || std::env::var("SOUNDCORE_AUTOSHOW").is_ok() {
             cx.spawn(async move |cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(300))
-                    .await;
+                // Wait until a supported device is connected (or a short
+                // timeout) so the first visible frame is Control, not My
+                // Devices. Tray re-open skips this: RootView seeds from
+                // live state and maps straight to Control.
+                let has_devices = {
+                    let cfg = crate::state().config.lock().unwrap();
+                    !cfg.devices.is_empty()
+                };
+                if has_devices {
+                    let deadline = std::time::Instant::now() + Duration::from_millis(2500);
+                    loop {
+                        let ready = get_states(crate::state())
+                            .iter()
+                            .any(|d| d.connected && !d.categories.is_empty());
+                        if ready || std::time::Instant::now() >= deadline {
+                            break;
+                        }
+                        cx.background_executor()
+                            .timer(Duration::from_millis(100))
+                            .await;
+                    }
+                } else {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(300))
+                        .await;
+                }
                 let _ = cx.update(|cx| {
                     show_window_now(cx);
                 });

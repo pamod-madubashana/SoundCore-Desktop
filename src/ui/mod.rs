@@ -286,11 +286,22 @@ impl RootView {
         });
 
         let version = get_version();
+        // Seed synchronously so the first paint can route to Control when a
+        // device is already connected. Linux destroys the window on hide and
+        // rebuilds RootView on every show; an empty start flashed My Devices
+        // until the 900ms poll filled state. Windows keeps one hidden view
+        // and the poll finishes before the first visible frame.
+        let initial_devices = get_states(state());
+        let initial_connected: HashSet<String> = initial_devices
+            .iter()
+            .filter(|d| d.connected)
+            .map(|d| d.mac_address.clone())
+            .collect();
 
         let mut view = Self {
             focus_handle,
-            devices: Vec::new(),
-            prev_connected: None,
+            devices: initial_devices,
+            prev_connected: Some(initial_connected),
             update_info: None,
             update_progress: None,
             update_error: None,
@@ -342,6 +353,7 @@ impl RootView {
             _update_task: update_task,
         };
 
+        view.rebuild_settings_cache();
         view.reload_eq_presets();
         view
     }
