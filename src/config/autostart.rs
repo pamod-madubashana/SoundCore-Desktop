@@ -64,8 +64,10 @@ fn autostart_path() -> std::io::Result<std::path::PathBuf> {
 #[cfg(target_os = "linux")]
 fn enable() -> std::io::Result<()> {
     let exe = current_exe()?;
+    // `--hidden`: login start stays background-only; interactive menu launches
+    // (no flag) show the window — required when no system tray is available.
     let contents = format!(
-        "[Desktop Entry]\nType=Application\nName={APP_NAME}\nExec=\"{}\"\nX-GNOME-Autostart-enabled=true\nTerminal=false\n",
+        "[Desktop Entry]\nType=Application\nName={APP_NAME}\nExec=\"{}\" --hidden\nX-GNOME-Autostart-enabled=true\nTerminal=false\n",
         exe.display()
     );
     std::fs::write(autostart_path()?, contents)
