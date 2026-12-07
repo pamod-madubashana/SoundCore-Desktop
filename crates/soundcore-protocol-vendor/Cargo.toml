@@ -8,6 +8,14 @@ members = [
 ]
 resolver = "3"
 
+# Vendored OpenSCQ30 keeps the upstream workspace.dependencies table for
+# member manifests that use `workspace = true`. We only build the lib
+# subset here, so cargo flags many of those entries as unused — allow
+# the workspace-manifest lints rather than gutting the vendor table.
+[workspace.lints.cargo]
+unused_workspace_dependencies = "allow"
+unused_workspace_package_fields = "allow"
+
 [workspace.package]
 version = "2.13.0"
 license = "GPL-3.0-or-later"
