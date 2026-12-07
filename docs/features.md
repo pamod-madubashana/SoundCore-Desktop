@@ -5,36 +5,51 @@ title: Features
 
 # Features
 
-SoundCore-Desktop is designed to make Soundcore device management seamless on desktop.
+SoundCore-Desktop keeps Soundcore device settings at hand on desktop without the mobile app.
 
-## Automatic profile restore
+## Fetch-only on connect
 
-When your Soundcore device reconnects, the app automatically applies your preferred profile settings without requiring the mobile app.
+- When a paired device connects, the app **reads** the current profile from the device.
+- The stored profile is replaced with what the device reports — nothing is pushed back on connect.
+- The popup always shows live device state (polled), not a stale local snapshot.
 
-## Tray app controls
+## Live tray controls
 
-- Runs in the system tray on Windows and Linux
-- Quick access to apply, save, and restore profiles
-- Minimal UI for fast workflow
+- Left-click tray icon: show/hide the control panel.
+- Right-click tray icon: context menu (show/hide, quit).
+- Quick toggles for ambient/ANC mode, sound modes, EQ, and related settings.
+- Each change writes **only that setting** to the device and updates the local mirror.
 
-## Support for Soundcore presets
+## Soundcore presets and EQ
 
-- Gaming mode
-- ANC / ambient sound mode
-- Equalizer settings
-- Volume and profile presets
+- Built-in and custom equalizer presets
+- Per-device and global EQ preset storage
+- Spatial audio and sound-effects controls where the device reports them
+
+## Device management
+
+- Auto-detect common Soundcore models from Bluetooth name (zero-config where possible)
+- Manual pair with model selection for the rest
+- My Devices list ordered by last connect
+- Device info (serial, firmware, battery where available)
+- Device settings screen for the full capability set the device exposes
+
+## Protocol Lab (unsupported devices)
+
+- Capture RFCOMM frame traffic while using the device
+- Generate an encrypted shareable report for maintainers
+- This is the supported path to request new model support
+
+## Desktop integration
+
+- System tray on Windows and Linux (Wayland and X11)
+- Optional start-at-login (autostart)
+- Windows toast notifications on connect/disconnect (configurable)
+- Single-instance: a second launch focuses the existing window
+- In-app update check/download/install from GitHub releases
 
 ## Cross-platform architecture
 
-- Built with GPUI for a native desktop tray UI
-- Rust backend for device handling and system integration
-
-## OpenSCQ30-powered device support
-
-The project uses the OpenSCQ30 library to handle the Soundcore Bluetooth protocol and restore device settings reliably.
-
-## Lightweight and efficient
-
-- Small runtime footprint
-- No unnecessary UI distractions
-- Focused on restoring saved device preferences automatically
+- UI: GPUI (Rust) — no webview/Tauri layer
+- Device protocol: `soundcore-protocol` crate wrapping vendored OpenSCQ30 (`soundcore-protocol-vendor`)
+- Packaging: portable exe + NSIS (Windows), deb + rpm (Linux)
