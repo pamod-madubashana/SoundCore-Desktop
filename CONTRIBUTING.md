@@ -97,7 +97,7 @@ cargo build --release
 
 2. Make focused commits. One logical change per PR when practical.
 
-3. **Sign off every commit (DCO):**
+3. **Sign off every commit (DCO) — CI enforces this:**
 
    ```bash
    git commit -s -m "fix(ui): describe the change"
@@ -111,15 +111,27 @@ cargo build --release
 
    Use the same identity as your Git `user.name` / `user.email` (and ideally your GitHub noreply or verified email).
 
-4. Push and open a PR against `main`:
+   Every commit in the PR must carry a valid `Signed-off-by: Name <email>` trailer. Commits without it fail the **Commit rules** CI job. To fix an existing commit:
+
+   ```bash
+   git rebase main
+   # or amend a single tip commit:
+   git commit --amend -s --no-edit
+   ```
+
+4. **No `Co-authored-by` trailers on PR commits.**
+
+   CI rejects any commit message that contains a `Co-authored-by:` line. Do not add co-author trailers via `--trailer`, `-c`, GitHub’s “Add co-author” UI, or squash-merge suggestions. Authorship is a single `Signed-off-by` only.
+
+5. Push and open a PR against `main`:
 
    ```bash
    git push -u origin fix/short-description
    ```
 
-5. Wait for **all** CI checks to pass (Rustfmt, Test ubuntu, Test windows). Do not merge on red.
+6. Wait for **all** CI checks to pass (Commit rules, Rustfmt, Test ubuntu, Test windows). Do not merge on red.
 
-6. Maintainers squash-merge and delete the branch. Keep the PR description accurate — it becomes the squash commit message.
+7. Maintainers squash-merge and delete the branch. Keep the PR description accurate — it becomes the squash commit message.
 
 ### Commit message style
 
@@ -149,6 +161,7 @@ ci: pin Linux runner to ubuntu-24.04 and add X11/sqlite build deps
 - No drive-by refactors in a bugfix PR.
 - Do not add dependencies without a clear need.
 - Do not commit secrets, API keys, or machine-specific paths.
+- PR commits must not include `Co-authored-by` trailers (enforced in CI). Use `Signed-off-by` only.
 - UI changes: keep the existing screen structure under `src/ui/screens/`.
 - Protocol/wire changes: keep device byte order stable unless intentionally fixing a bug; add regression tests that pin the behavior.
 

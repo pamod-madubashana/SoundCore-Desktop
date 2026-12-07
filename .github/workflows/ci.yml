@@ -5,6 +5,48 @@ on:
     branches: [main]
 
 jobs:
+  commit-rules:
+    name: Commit rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Forbid Co-authored-by trailers on PR commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          range="${BASE_SHA}..${HEAD_SHA}"
+          echo "Checking commit messages in ${range}"
+          if git log --format='%B' "${range}" | grep -Ei '^Co-authored-by:'; then
+            echo "::error::Co-authored-by trailers are not allowed in PR commits. Use Signed-off-by only (see CONTRIBUTING.md)."
+            exit 1
+          fi
+          echo "OK: no Co-authored-by trailers found."
+
+      - name: DCO — require Signed-off-by on every PR commit
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          range="${BASE_SHA}..${HEAD_SHA}"
+          fail=0
+          while IFS= read -r sha; do
+            [ -z "${sha}" ] && continue
+            if ! git log -1 --format='%B' "${sha}" | grep -Eq '^Signed-off-by: .+ <.+>$'; then
+              echo "::error::Commit ${sha} is missing a DCO Signed-off-by trailer. Re-commit with: git commit -s"
+              fail=1
+            fi
+          done < <(git rev-list --reverse "${range}")
+          if [ "${fail}" -ne 0 ]; then
+            exit 1
+          fi
+          echo "OK: every PR commit has a Signed-off-by trailer."
+
   format:
     name: Rustfmt
     runs-on: ubuntu-latest
