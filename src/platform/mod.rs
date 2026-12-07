@@ -2,6 +2,9 @@
 
 pub mod shell;
 
+#[cfg(target_os = "linux")]
+pub mod single_instance;
+
 use serde::Serialize;
 
 #[derive(Clone, Serialize)]

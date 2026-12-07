@@ -2,9 +2,12 @@
 //! raw window handles. GPUI has no public hide/set_position API, so we drop
 //! to the platform APIs the same way the old Tauri shell did.
 
+#[cfg(windows)]
 use std::time::Duration;
 
-use gpui::{App, Window, WindowHandle};
+use gpui::Window;
+#[cfg(windows)]
+use gpui::{App, WindowHandle};
 
 /// Main popup size in logical pixels (400x560).
 pub const MAIN_W: f32 = 400.0;
@@ -249,32 +252,13 @@ pub fn apply_topmost(window: &Window) {
     }
 }
 
-// ---- Linux stubs (Wayland has no public hide/position in gpui 0.2.2) ----
-
-#[cfg(not(windows))]
-pub fn show(_window: &Window) {}
+// ---- Linux: Wayland/X11 have no client-side hide/position in gpui 0.2.2.
+// Only the stubs that shared (non-Windows-gated) call sites need live here;
+// show/animate/snapshot are Windows-only and gated above.
 
 #[cfg(not(windows))]
 pub fn is_visible(_window: &Window) -> bool {
     false
-}
-
-#[cfg(not(windows))]
-pub fn position_bottom_right(_window: &Window) -> Option<(i32, i32)> {
-    None
-}
-
-#[cfg(not(windows))]
-pub fn monitor_height(_window: &Window) -> i32 {
-    1080
-}
-
-#[cfg(not(windows))]
-pub fn set_pos(_window: &Window, _x: i32, _y: i32) {}
-
-#[cfg(not(windows))]
-pub fn outer_pos(_window: &Window) -> (i32, i32) {
-    (0, 0)
 }
 
 #[cfg(not(windows))]
@@ -283,9 +267,10 @@ pub fn remove_dwm_border(_window: &Window) {}
 #[cfg(not(windows))]
 pub fn apply_topmost(_window: &Window) {}
 
-// ---- high-level animated show/hide ----
+// ---- high-level animated show/hide (Windows) ----
 
 /// What the animation worker needs, snapshotted on the main thread.
+#[cfg(windows)]
 #[derive(Clone, Copy)]
 pub struct Snap {
     pub x: i32,
@@ -326,39 +311,28 @@ pub fn position_bottom_right_from_snap(snap: &Snap) -> Option<(i32, i32)> {
     None
 }
 
-#[cfg(not(windows))]
-pub fn position_bottom_right_from_snap(_snap: &Snap) -> Option<(i32, i32)> {
-    None
-}
-
 /// Snapshot platform state for an animation. Must run on the GPUI main thread.
+#[cfg(windows)]
 pub fn snapshot<V: gpui::Render + 'static>(handle: WindowHandle<V>, cx: &mut App) -> Option<Snap> {
     handle
         .update(cx, |_, window, _| {
-            #[cfg(windows)]
-            {
-                let hwnd = hwnd_of(window).map(|h| h.0 as isize).unwrap_or(0);
-                if hwnd == 0 {
-                    return None;
-                }
-                Some(Snap {
-                    x: outer_pos(window).0,
-                    y: outer_pos(window).1,
-                    hwnd,
-                    scale: window.scale_factor(),
-                    mon_h: monitor_height(window),
-                })
+            let hwnd = hwnd_of(window).map(|h| h.0 as isize).unwrap_or(0);
+            if hwnd == 0 {
+                return None;
             }
-            #[cfg(not(windows))]
-            {
-                let _ = window;
-                None
-            }
+            Some(Snap {
+                x: outer_pos(window).0,
+                y: outer_pos(window).1,
+                hwnd,
+                scale: window.scale_factor(),
+                mon_h: monitor_height(window),
+            })
         })
         .ok()
         .flatten()
 }
 
+#[cfg(windows)]
 #[derive(Clone, Copy)]
 pub enum Anim {
     Show,
@@ -367,6 +341,7 @@ pub enum Anim {
 
 /// Run the show/hide animation off the main thread from a snapshot.
 /// After Show completes, call [`finish_show`] on the main thread.
+#[cfg(windows)]
 pub fn animate(snap: Snap, mode: Anim) {
     let _ = std::thread::Builder::new()
         .name("shell-window".into())
@@ -378,6 +353,7 @@ pub fn animate(snap: Snap, mode: Anim) {
 
 /// Post-show polish on the main thread. Topmost/position once each —
 /// avoids RefCell re-entry via nested handle.update + activate_window.
+#[cfg(windows)]
 pub fn finish_show<V: gpui::Render + 'static>(handle: WindowHandle<V>, cx: &mut App) {
     let _ = handle.update(cx, |_, window, _| {
         apply_topmost(window);
@@ -467,14 +443,4 @@ impl Snap {
         self.show();
         self.slide(start_y, target_y, 200);
     }
-}
-
-#[cfg(not(windows))]
-impl Snap {
-    pub fn target_y(&self) -> i32 {
-        self.mon_h - (MAIN_H * self.scale) as i32 - 48
-    }
-
-    fn hide_blocking(self) {}
-    fn show_blocking(self) {}
 }
