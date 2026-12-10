@@ -9,6 +9,7 @@ const ASSET_NAME: &str = "SoundCore-Desktop.exe";
 const INSTALLER_ASSET_NAME: &str = "SoundCore-Desktop-x64-setup.exe";
 const API_URL_ENV: &str = "SOUNDCORE_UPDATE_API_URL";
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(30);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, serde::Serialize)]
@@ -109,16 +110,27 @@ pub fn cleanup_old_exe() {
     }
 }
 
-fn build_client() -> Result<reqwest::Client, String> {
+fn build_client(total_timeout: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent("SoundCore-Updater")
         .no_gzip()
         .no_brotli()
         .no_deflate()
-        .timeout(CLIENT_TIMEOUT)
+        .timeout(total_timeout)
         .connect_timeout(CONNECT_TIMEOUT)
         .build()
         .map_err(|e| e.to_string())
+}
+
+fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = e.to_string();
+    let mut source = std::error::Error::source(e);
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = std::error::Error::source(cause);
+    }
+    text
 }
 
 fn asset_fields(assets: &[serde_json::Value], name: &str) -> Option<(String, String, u64)> {
@@ -136,7 +148,7 @@ pub async fn check_for_update() -> Result<UpdateInfo, String> {
 
     let url = std::env::var(API_URL_ENV)
         .unwrap_or_else(|_| format!("https://api.github.com/repos/{REPO}/releases/latest"));
-    let client = build_client()?;
+    let client = build_client(CLIENT_TIMEOUT)?;
 
     let response = client
         .get(&url)
@@ -149,7 +161,10 @@ pub async fn check_for_update() -> Result<UpdateInfo, String> {
         return Err(format!("GitHub API returned status: {}", response.status()));
     }
 
-    let release: serde_json::Value = response.json().await.map_err(|e| e.to_string())?;
+    let release: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|e| format!("Failed to decode update response: {}", error_chain(&e)))?;
 
     let tag_name = release["tag_name"]
         .as_str()
@@ -228,7 +243,7 @@ async fn download_asset(
         message: format!("Starting {label} download..."),
     });
 
-    let client = build_client()?;
+    let client = build_client(DOWNLOAD_TIMEOUT)?;
     let response = client
         .get(url)
         .header("Accept", "application/octet-stream")
@@ -252,7 +267,7 @@ async fn download_asset(
     while let Some(chunk) = stream
         .chunk()
         .await
-        .map_err(|e| format!("Download error: {e}"))?
+        .map_err(|e| format!("Download error: {}", error_chain(&e)))?
     {
         file.write_all(&chunk).map_err(|e| e.to_string())?;
         downloaded += chunk.len() as u64;
@@ -507,6 +522,12 @@ mod tests {
         verify_sha256(&file, &digest).unwrap();
         assert!(verify_sha256(&file, "sha256:00").is_err());
         verify_sha256(&file, "").unwrap();
+    }
+
+    #[test]
+    fn error_chain_includes_sources() {
+        let err = anyhow::anyhow!("inner").context("outer");
+        assert_eq!(error_chain(&*err), "outer: inner");
     }
 
     #[tokio::test]
