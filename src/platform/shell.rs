@@ -267,6 +267,65 @@ pub fn remove_dwm_border(_window: &Window) {}
 #[cfg(not(windows))]
 pub fn apply_topmost(_window: &Window) {}
 
+// ---- Wayland placement (layer-shell) ----
+
+/// Whether windows are created as layer-shell surfaces. Decided once at
+/// startup by the registry probe in platform/session.rs.
+#[cfg(target_os = "linux")]
+static LAYER_SHELL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "linux")]
+pub fn set_layer_shell_enabled(enabled: bool) {
+    LAYER_SHELL.store(enabled, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn set_layer_shell_enabled(_enabled: bool) {}
+
+/// The window kind that pins a Wayland window to the bottom-right of the work
+/// area. `None` without layer-shell, where callers keep `WindowKind::PopUp`
+/// and the bounds computed from the display.
+#[cfg(target_os = "linux")]
+pub fn placement_kind(namespace: &str, margin_bottom: f32) -> Option<gpui::WindowKind> {
+    if !LAYER_SHELL.load(std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
+    use gpui::{
+        WindowKind,
+        layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
+        px,
+    };
+    Some(WindowKind::LayerShell(LayerShellOptions {
+        namespace: namespace.to_string(),
+        layer: Layer::Overlay,
+        anchor: Anchor::BOTTOM | Anchor::RIGHT,
+        // CSS order: top, right, bottom, left. The default `exclusive_zone` of
+        // zero keeps the surface inside the work area, so the bottom margin is
+        // measured above the panel.
+        margin: Some((px(0.), px(MARGIN_X), px(margin_bottom), px(0.))),
+        keyboard_interactivity: KeyboardInteractivity::OnDemand,
+        ..Default::default()
+    }))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn placement_kind(_namespace: &str, _margin_bottom: f32) -> Option<gpui::WindowKind> {
+    None
+}
+
+/// Whether an `open_window` failure means the compositor rejected layer-shell,
+/// so the caller retries with `WindowKind::PopUp`.
+#[cfg(target_os = "linux")]
+pub fn is_layer_shell_unsupported(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<gpui::layer_shell::LayerShellNotSupportedError>()
+        .is_some()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn is_layer_shell_unsupported(_err: &anyhow::Error) -> bool {
+    false
+}
+
 // ---- high-level animated show/hide (Windows) ----
 
 /// What the animation worker needs, snapshotted on the main thread.
