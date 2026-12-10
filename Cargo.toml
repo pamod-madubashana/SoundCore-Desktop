@@ -11,7 +11,13 @@ name = "soundcore-desktop"
 path = "src/main.rs"
 
 [dependencies]
-gpui = { git = "https://github.com/zed-industries/zed", features = ["hot-reload"] }
+# `wayland` is gpui's own feature gate for `WindowKind::LayerShell`; it is on by
+# default, but listing it here keeps that guarantee explicit (the Wayland
+# placement path in platform/session.rs compiles against it).
+gpui = { git = "https://github.com/zed-industries/zed", features = [
+    "hot-reload",
+    "wayland",
+] }
 # `wayland`/`x11` are opt-in in gpui_platform. Without at least one, gpui_linux
 # builds with no display backend: windows are never mapped, no display library
 # is even loaded, and the app runs headless with an unreachable UI.
@@ -63,6 +69,9 @@ windows = { version = "0.62", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 bluer = { version = "0.17", features = ["bluetoothd"] }
+# Registry probe for `zwlr_layer_shell_v1` (platform/session.rs). Already in the
+# graph through gpui_platform, so this adds no new compile.
+wayland-client = "0.31"
 
 [build-dependencies]
 # Windows-only (build.rs embeds the exe icon under cfg(windows)); listing it

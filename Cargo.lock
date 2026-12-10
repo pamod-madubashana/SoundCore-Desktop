@@ -6258,6 +6258,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tray-icon",
+ "wayland-client",
  "windows 0.62.2",
  "winreg 0.52.0",
  "zip",
