@@ -10,7 +10,7 @@ SoundCore-Desktop is a lightweight cross-platform tray app for Soundcore devices
 
 [![Release](https://img.shields.io/github/v/release/pamod-madubashana/SoundCore-Desktop?display_name=tag&color=blue)](https://github.com/pamod-madubashana/SoundCore-Desktop/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/pamod-madubashana/SoundCore-Desktop/latest/total?logo=github&label=Downloads)](https://github.com/pamod-madubashana/SoundCore-Desktop/releases)
-[![License: MIT](https://img.shields.io/badge/License-GPL3.0-yellow.svg)](LICENSE)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Windows](https://img.shields.io/badge/Windows-supported-46A75A?logo=windows&logoColor=white)](#download)
 [![Linux](https://img.shields.io/badge/Linux-supported-46A75A?logo=linux&logoColor=white)](#download)
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org)
@@ -19,6 +19,15 @@ SoundCore-Desktop is a lightweight cross-platform tray app for Soundcore devices
 [Download](#download) · [Features](#features) · [Supported devices](#supported-devices) · [Build from source](#build-from-source) · [Docs](https://pamod.is-a.dev/SoundCore-Desktop)
 
 </div>
+
+---
+
+## Why SoundCore-Desktop?
+
+- **Native Rust application** built with GPUI — no embedded WebView.
+- **Direct Bluetooth communication** with devices through [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30): `bluer` on Linux, the system Bluetooth APIs on Windows.
+- **Tray-first**: a compact native popup instead of a full window you keep open.
+- **Cross-platform**: Windows and Linux from one Rust codebase.
 
 ---
 
@@ -43,8 +52,6 @@ SoundCore-Desktop is a lightweight cross-platform tray app for Soundcore devices
 | Linux (RPM) | [SoundCore-Desktop-x86_64.rpm](https://github.com/pamod-madubashana/SoundCore-Desktop/releases/latest/download/SoundCore-Desktop-x86_64.rpm) |
 
 All releases: [Releases page](https://github.com/pamod-madubashana/SoundCore-Desktop/releases)
-
-<!-- TODO: If the Windows builds are unsigned, add: "Windows SmartScreen may warn about an unrecognized app because the builds are not code-signed. Choose More info → Run anyway." -->
 
 ## Features
 
@@ -130,13 +137,55 @@ SoundCore-Desktop supports the Soundcore models below. The model ID is the value
 
 ## Configuration
 
-<!-- TODO: State where config.toml lives on each OS (e.g. Windows: %APPDATA%\..., Linux: ~/.config/...), and list the main options beyond `model`. -->
+The app reads and writes a single `config.toml`. Its location is resolved in this order:
 
-The app reads its settings from `config.toml`. The most important option is `model`, which selects your device from the [supported devices](#supported-devices) table:
+1. A `config.toml` next to the executable (portable layout), if one exists.
+2. Otherwise, `config.toml` in the current working directory.
+
+There is no separate per-OS config directory. The exact path in use is shown in **Settings → Open config file**.
+
+### Top-level options
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `autostart` | boolean | `true` | Start the app when the user logs in. |
+| `notify_connect` | boolean | `true` | Notify on device connect/disconnect. |
+| `devices` | array of tables | `[]` | Devices to watch. |
+| `eq_presets` | array of tables | `[]` | Custom equalizer presets. |
+
+### Device options
+
+Each `[[devices]]` entry accepts:
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `name` | string | `""` | Friendly label shown in the UI. |
+| `mac_address` | string | required | Bluetooth MAC address. |
+| `model` | string | `SoundcoreA3959` | Model ID from [Supported devices](#supported-devices). |
+| `poll_seconds` | integer | `5` | Poll interval in seconds. |
+| `apply_delay_seconds` | integer | `2` | Seconds after connect before reading device settings. |
+| `image` | string | none | Optional product image URL. |
+| `color` | string | none | Hex color (e.g. `#1a1a1a`) or a Soundcore color code. |
+
+Example:
 
 ```toml
+autostart = true
+notify_connect = true
+
+[[devices]]
+name = "My Liberty Air 2 Pro"
+mac_address = "34:09:C9:B9:EC:30"
 model = "SoundcoreA3951"
+poll_seconds = 5
+apply_delay_seconds = 2
 ```
+
+A device's `profile` list mirrors what the device last reported; it is managed by the app, not a user option. `update_restart` is an internal flag cleared on startup.
+
+### Resetting configuration
+
+Quit the app, move or delete `config.toml`, then relaunch. A missing or unreadable config is loaded as defaults, and a fresh file is written on the next settings save.
 
 ## Build from source
 
@@ -145,8 +194,19 @@ model = "SoundcoreA3951"
 - Rust (latest stable)
 - Windows 10/11 or Linux
 - Git, with submodules (the OpenSCQ30 dependency is a submodule)
+- A C/C++ toolchain for native dependencies (Visual Studio C++ workload on Windows)
 
-<!-- TODO: List the system libraries required on Linux (and WebView2 / MSVC build tools on Windows) if your UI toolkit needs them. Remove this comment if it only needs Rust. -->
+### Linux dependencies
+
+GPUI links against native system libraries; no WebView runtime is needed. On Debian/Ubuntu:
+
+```sh
+sudo apt install build-essential clang lld cmake pkg-config \
+  libfontconfig-dev libglib2.0-dev libssl-dev libvulkan1 \
+  libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev
+```
+
+Both Wayland and X11 backends are compiled in, and `libxkbcommon-x11-dev` is required for X11 keyboard handling. For other distributions, see upstream Zed's `script/linux` for the equivalent package list.
 
 ### Run in development
 
@@ -163,6 +223,21 @@ Already cloned without submodules? Run `git submodule update --init --recursive`
 ```bash
 cargo build --release
 ```
+
+The binary is written to `target/release/soundcore-desktop` (`soundcore-desktop.exe` on Windows). The release profile uses `opt-level = 3`, thin LTO, a single codegen unit, and symbol stripping.
+
+### Architecture
+
+A single Rust binary, with no web runtime in the process:
+
+- `src/main.rs` — GPUI application shell, tray icon, and popup window; bridges UI actions to the worker.
+- `src/ui/` — GPUI views for devices, controls, settings, EQ, and Protocol Lab, rendered natively.
+- `src/services/worker.rs` — Tokio background worker for Bluetooth connections and single-setting changes.
+- `crates/soundcore-protocol` and `crates/soundcore-protocol-vendor` — device protocol and model definitions from OpenSCQ30.
+- `src/config/` — TOML config, path resolution, and autostart registration.
+- `src/platform/` — OS integration: shell helpers, Windows accent color, Linux session/backend selection (Wayland or X11), and the Linux single-instance guard.
+
+On every connect the worker fetches the device's current settings into the profile; it never pushes the whole profile back. A UI action writes only the setting that changed.
 
 ## Troubleshooting
 

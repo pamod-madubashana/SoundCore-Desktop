@@ -8,7 +8,7 @@ slug: /
 
 SoundCore-Desktop is a lightweight cross-platform tray app for Soundcore headphones and earbuds. On connect it **reads** the device's current profile (fetch-only — it never overwrites settings on connect) and puts live controls — gaming mode, ANC, EQ — in the tray so you do not need the phone app.
 
-Current release line: **2.1.0**. Platforms: **Windows** and **Linux**.
+Current release line: **2.2.0**. Platforms: **Windows** and **Linux**.
 
 ## What this project includes
 
