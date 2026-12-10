@@ -10,7 +10,7 @@ SoundCore-Desktop is a lightweight cross-platform tray app for Soundcore devices
 
 [![Release](https://img.shields.io/github/v/release/pamod-madubashana/SoundCore-Desktop?display_name=tag&color=blue)](https://github.com/pamod-madubashana/SoundCore-Desktop/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/pamod-madubashana/SoundCore-Desktop/latest/total?logo=github&label=Downloads)](https://github.com/pamod-madubashana/SoundCore-Desktop/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-GPL3.0-yellow.svg)](LICENSE)
 [![Windows](https://img.shields.io/badge/Windows-supported-46A75A?logo=windows&logoColor=white)](#download)
 [![Linux](https://img.shields.io/badge/Linux-supported-46A75A?logo=linux&logoColor=white)](#download)
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org)
