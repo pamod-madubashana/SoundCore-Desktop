@@ -3,7 +3,19 @@
 pub mod shell;
 
 #[cfg(target_os = "linux")]
+pub mod session;
+
+#[cfg(target_os = "linux")]
 pub mod single_instance;
+
+#[cfg(target_os = "linux")]
+pub use session::choose_backend;
+
+/// Windows and macOS already get a backend that can place the popup.
+#[cfg(not(target_os = "linux"))]
+pub fn choose_backend(application: gpui::Application) -> gpui::Application {
+    application
+}
 
 use serde::Serialize;
 
