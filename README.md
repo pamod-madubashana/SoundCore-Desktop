@@ -9,7 +9,7 @@
 SoundCore-Desktop is a lightweight cross-platform tray app for Soundcore devices. It reads your device's current settings the moment it connects, and gives you live controls for gaming mode, ANC, and EQ right from the system tray.
 
 [![Release](https://img.shields.io/github/v/release/pamod-madubashana/SoundCore-Desktop?display_name=tag&color=blue)](https://github.com/pamod-madubashana/SoundCore-Desktop/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/pamod-madubashana/SoundCore-Desktop/total?logo=github&label=Downloads)](https://github.com/pamod-madubashana/SoundCore-Desktop/releases)
+[![Downloads](https://img.shields.io/github/downloads/pamod-madubashana/SoundCore-Desktop/latest/total?logo=github&label=Downloads)](https://github.com/pamod-madubashana/SoundCore-Desktop/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Windows](https://img.shields.io/badge/Windows-supported-46A75A?logo=windows&logoColor=white)](#download)
 [![Linux](https://img.shields.io/badge/Linux-supported-46A75A?logo=linux&logoColor=white)](#download)
