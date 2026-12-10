@@ -30,8 +30,8 @@ use std::{
 use base64::Engine;
 use config::Config;
 use gpui::{
-    App, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, prelude::*,
-    px, size,
+    App, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point,
+    prelude::*, px, size,
 };
 use macaddr::MacAddr6;
 use serde::Serialize;
@@ -935,28 +935,42 @@ fn open_notification_window(
     };
     let bounds = gpui::Bounds::new(origin, size(px(NOTIFICATION_W), px(NOTIFICATION_H)));
 
-    let handle = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: None,
-            focus: false,
-            show: true,
-            kind: WindowKind::PopUp,
-            is_movable: false,
-            is_resizable: false,
-            is_minimizable: false,
-            display_id,
-            window_background: WindowBackgroundAppearance::Transparent,
-            app_id: Some("soundcore-notification".into()),
-            window_min_size: Some(size(px(NOTIFICATION_W), px(NOTIFICATION_H))),
-            ..Default::default()
-        },
-        |window, cx| {
+    let options = |kind: WindowKind| WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        focus: false,
+        show: true,
+        kind,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        display_id,
+        window_background: WindowBackgroundAppearance::Transparent,
+        app_id: Some("soundcore-notification".into()),
+        window_min_size: Some(size(px(NOTIFICATION_W), px(NOTIFICATION_H))),
+        ..Default::default()
+    };
+    let build = |notification: PendingNotification| {
+        move |window: &mut Window, cx: &mut App| {
             window.set_rem_size(ui::scale::rem_base());
             shell::remove_dwm_border(window);
             cx.new(|_| ui::notification::NotificationView::new(notification))
-        },
-    )?;
+        }
+    };
+
+    let layer_kind = shell::placement_kind("soundcore-notification", shell::MARGIN_Y);
+    let handle = match cx.open_window(
+        options(layer_kind.clone().unwrap_or(WindowKind::PopUp)),
+        build(notification.clone()),
+    ) {
+        Ok(handle) => handle,
+        Err(err) if layer_kind.is_some() && shell::is_layer_shell_unsupported(&err) => {
+            shell::set_layer_shell_enabled(false);
+            tracing::info!("compositor rejected layer-shell; falling back to positioned popup");
+            cx.open_window(options(WindowKind::PopUp), build(notification))?
+        }
+        Err(err) => return Err(err),
+    };
 
     let _ = handle.update(cx, |_, window, _| shell::apply_topmost(window));
     Ok(handle)
@@ -1138,66 +1152,81 @@ fn open_main_window(cx: &mut App) -> gpui::Result<gpui::WindowHandle<ui::RootVie
     };
 
     let bounds = gpui::Bounds::new(origin, size(px(shell::MAIN_W), px(shell::MAIN_H)));
-    let handle = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: None,
-            focus: false,
-            show: false, // hidden until tray/UI shows it (Windows only; ignored on Linux)
-            kind: WindowKind::PopUp, // skip-taskbar + no decorations on Windows
-            is_movable: false,
-            is_resizable: false,
-            is_minimizable: false,
-            display_id,
-            window_background: WindowBackgroundAppearance::Transparent,
-            app_id: Some("soundcore-desktop".into()),
-            window_min_size: Some(size(px(shell::MAIN_W), px(shell::MAIN_H))),
-            ..Default::default()
-        },
-        |window, cx| {
-            // Match React: html 14.5px rem root * popup zoom 0.9.
-            window.set_rem_size(ui::scale::rem_base());
-            // No DWM border/shadow/corner â€” PNG mask owns the rounded shape.
-            shell::remove_dwm_border(window);
-            let view = cx.new(|cx| ui::RootView::new(cx));
-            // Focus-loss auto-hide (matches Tauri Focused(false) + 100ms delay).
-            let focus_handle = view.read(cx).focus_handle.clone();
-            focus_handle.focus(window, cx);
-            // detach(): keep the listener until the window/focus emitter dies.
-            // Dropping the Subscription (e.g. `let _ =`) unsubscribes at once.
-            window
-                .on_focus_out(&focus_handle, cx, |_, _, cx| {
-                    let st = state();
-                    if !st.auto_hide_armed.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    st.auto_hide_armed.store(false, Ordering::SeqCst);
-                    let epoch = st.show_epoch.load(Ordering::SeqCst);
-                    let handle = *main_window().lock().unwrap();
-                    cx.spawn(async move |cx| {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(100))
-                            .await;
-                        let _ = cx.update(|cx| {
-                            if epoch != state().show_epoch.load(Ordering::SeqCst) {
-                                return;
-                            }
-                            let visible = handle
-                                .and_then(|h| {
-                                    h.update(cx, |_, window, _| shell::is_visible(window)).ok()
-                                })
-                                .unwrap_or(false);
-                            if visible {
-                                hide_window_now(cx);
-                            }
-                        });
-                    })
-                    .detach();
+    let options = |kind: WindowKind| WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        focus: false,
+        show: false, // hidden until tray/UI shows it (Windows only; ignored on Linux)
+        kind,        // PopUp: skip-taskbar + no decorations on Windows
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        display_id,
+        window_background: WindowBackgroundAppearance::Transparent,
+        app_id: Some("soundcore-desktop".into()),
+        window_min_size: Some(size(px(shell::MAIN_W), px(shell::MAIN_H))),
+        ..Default::default()
+    };
+    let build = |window: &mut Window, cx: &mut App| {
+        // Match React: html 14.5px rem root * popup zoom 0.9.
+        window.set_rem_size(ui::scale::rem_base());
+        // No DWM border/shadow/corner â€” PNG mask owns the rounded shape.
+        shell::remove_dwm_border(window);
+        let view = cx.new(|cx| ui::RootView::new(cx));
+        // Focus-loss auto-hide (matches Tauri Focused(false) + 100ms delay).
+        let focus_handle = view.read(cx).focus_handle.clone();
+        focus_handle.focus(window, cx);
+        // detach(): keep the listener until the window/focus emitter dies.
+        // Dropping the Subscription (e.g. `let _ =`) unsubscribes at once.
+        window
+            .on_focus_out(&focus_handle, cx, |_, _, cx| {
+                let st = state();
+                if !st.auto_hide_armed.load(Ordering::SeqCst) {
+                    return;
+                }
+                st.auto_hide_armed.store(false, Ordering::SeqCst);
+                let epoch = st.show_epoch.load(Ordering::SeqCst);
+                let handle = *main_window().lock().unwrap();
+                cx.spawn(async move |cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    let _ = cx.update(|cx| {
+                        if epoch != state().show_epoch.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let visible = handle
+                            .and_then(|h| {
+                                h.update(cx, |_, window, _| shell::is_visible(window)).ok()
+                            })
+                            .unwrap_or(false);
+                        if visible {
+                            hide_window_now(cx);
+                        }
+                    });
                 })
                 .detach();
-            view
-        },
-    )?;
+            })
+            .detach();
+        view
+    };
+
+    // A Wayland session whose compositor has layer-shell opens as a layer
+    // surface anchored to the work area; everywhere else the bounds above are
+    // what place the window.
+    let layer_kind = shell::placement_kind("soundcore-desktop", shell::MARGIN_Y);
+    let handle = match cx.open_window(
+        options(layer_kind.clone().unwrap_or(WindowKind::PopUp)),
+        &build,
+    ) {
+        Ok(handle) => handle,
+        Err(err) if layer_kind.is_some() && shell::is_layer_shell_unsupported(&err) => {
+            shell::set_layer_shell_enabled(false);
+            tracing::info!("compositor rejected layer-shell; falling back to positioned popup");
+            cx.open_window(options(WindowKind::PopUp), &build)?
+        }
+        Err(err) => return Err(err),
+    };
 
     // Window exists but is still hidden. Topmost is safe early;
     // finish_show re-asserts it after the show animation.
@@ -1336,7 +1365,7 @@ pub fn run() {
 
     updater::cleanup_old_exe();
 
-    gpui_platform::application().run(move |cx: &mut App| {
+    platform::choose_backend(gpui_platform::application()).run(move |cx: &mut App| {
         spawn_auto_detect(cx);
         setup_tray(cx);
         // Menu/second-launch IPC: hop toggle requests onto the main thread.
