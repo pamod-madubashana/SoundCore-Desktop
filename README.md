@@ -1,45 +1,68 @@
-<div align='center'>
-<h1>SoundCore-Desktop</h1>
-
-<img src='assets/icon-1024.png' width=200>
-<p>SoundCore-Desktop is a lightweight cross-platform tray app that keeps your Soundcore device settings at hand: it reads your device's current profile the moment it connects (never overwriting it), and puts live controls gaming mode, ANC, and EQ in the tray, no phone app needed.</p>
-
-
-  <a href="https://github.com/pamod-madubashana/SoundCore-Desktop"><img src="https://img.shields.io/github/v/release/pamod-madubashana/SoundCore-Desktop?display_name=tag&color=blue" alt="Version"></a>
-  <a href="https://github.com/pamod-madubashana/SoundCore-Desktop"><img src="https://img.shields.io/badge/Windows-supported-46A75A?logo=windows&logoColor=white" alt="Windows"></a>
-  <a href="https://github.com/pamod-madubashana/SoundCore-Desktop"><img src="https://img.shields.io/badge/Linux-supported-46A75A?logo=linux&logoColor=white" alt="Linux"></a>
-  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/Built%20with-Rust-DEA584?logo=rust&logoColor=white" alt="Built with Rust"></a>
-  <a href="https://github.com/Oppzippy/OpenSCQ30"><img src="https://img.shields.io/badge/Powered%20by-OpenSCQ30-46A75A" alt="Powered by OpenSCQ30"></a>
-  <a href="https://github.com/pamod-madubashana/SoundCore-Desktop/releases/latest"><img src="https://img.shields.io/github/downloads/pamod-madubashana/SoundCore-Desktop/latest/total?logo=github&label=Downloads" alt="Downloads"></a>
-</p>
-</div>
-</div>
-<br>
 <div align="center">
 
-## Downloads
+<img src="assets/icon-1024.png" width="160" alt="SoundCore-Desktop icon">
 
-| Platform | Download Link |
-|----------|--------------|
-| Windows (Setup) | [SoundCore-Desktop-x64-setup.exe](https://github.com/pamod-madubashana/SoundCore-Desktop/releases/latest/download/SoundCore-Desktop-x64-setup.exe) |
-| Windows (Portable) | [SoundCore-Desktop.exe](https://github.com/pamod-madubashana/SoundCore-Desktop/releases/latest/download/SoundCore-Desktop.exe) |
-| Linux (DEB) | [SoundCore-Desktop-amd64.deb](https://github.com/pamod-madubashana/SoundCore-Desktop/releases/latest/download/SoundCore-Desktop-amd64.deb) |
-| Linux (RPM) | [SoundCore-Desktop-x86_64.rpm](https://github.com/pamod-madubashana/SoundCore-Desktop/releases/latest/download/SoundCore-Desktop-x86_64.rpm) |
+# SoundCore-Desktop
+
+**Your Soundcore settings, one tray click away. No phone app needed.**
+
+SoundCore-Desktop is a lightweight cross-platform tray app for Soundcore devices. It reads your device's current settings the moment it connects, and gives you live controls for gaming mode, ANC, and EQ right from the system tray.
+
+[![Release](https://img.shields.io/github/v/release/pamod-madubashana/SoundCore-Desktop?display_name=tag&color=blue)](https://github.com/pamod-madubashana/SoundCore-Desktop/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/pamod-madubashana/SoundCore-Desktop/total?logo=github&label=Downloads)](https://github.com/pamod-madubashana/SoundCore-Desktop/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Windows](https://img.shields.io/badge/Windows-supported-46A75A?logo=windows&logoColor=white)](#download)
+[![Linux](https://img.shields.io/badge/Linux-supported-46A75A?logo=linux&logoColor=white)](#download)
+[![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-DEA584?logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![Powered by OpenSCQ30](https://img.shields.io/badge/Powered%20by-OpenSCQ30-46A75A)](https://github.com/Oppzippy/OpenSCQ30)
+
+[Download](#download) · [Features](#features) · [Supported devices](#supported-devices) · [Build from source](#build-from-source) · [Docs](https://pamod.is-a.dev/SoundCore-Desktop)
 
 </div>
+
+---
 
 ## Screenshots
 
 <div align="center">
-  <img src="assets/screenshots/devices.png" width="200" alt="Devices">
-  <img src="assets/screenshots/control.png" width="200" alt="Control">
-  <img src="assets/screenshots/about.png" width="200" alt="About">
-  <img src="assets/screenshots/settings.png" width="200" alt="Settings">
+  <img src="assets/screenshots/devices.png" width="200" alt="Devices screen">
+  <img src="assets/screenshots/control.png" width="200" alt="Control screen">
+  <img src="assets/screenshots/about.png" width="200" alt="About screen">
+  <img src="assets/screenshots/settings.png" width="200" alt="Settings screen">
+  <br>
+  <sub>Devices · Control · About · Settings</sub>
 </div>
 
-## Supported Devices
+## Download
 
-SoundCore-Desktop supports the following Soundcore models. The model ID is the value used in `config.toml` (`model = "..."`).
+| Platform | Package |
+|----------|---------|
+| Windows (installer) | [SoundCore-Desktop-x64-setup.exe](https://github.com/pamod-madubashana/SoundCore-Desktop/releases/latest/download/SoundCore-Desktop-x64-setup.exe) |
+| Windows (portable) | [SoundCore-Desktop.exe](https://github.com/pamod-madubashana/SoundCore-Desktop/releases/latest/download/SoundCore-Desktop.exe) |
+| Linux (DEB) | [SoundCore-Desktop-amd64.deb](https://github.com/pamod-madubashana/SoundCore-Desktop/releases/latest/download/SoundCore-Desktop-amd64.deb) |
+| Linux (RPM) | [SoundCore-Desktop-x86_64.rpm](https://github.com/pamod-madubashana/SoundCore-Desktop/releases/latest/download/SoundCore-Desktop-x86_64.rpm) |
+
+All releases: [Releases page](https://github.com/pamod-madubashana/SoundCore-Desktop/releases)
+
+<!-- TODO: If the Windows builds are unsigned, add: "Windows SmartScreen may warn about an unrecognized app because the builds are not code-signed. Choose More info → Run anyway." -->
+
+## Features
+
+- Lives in the system tray with a compact control panel
+- Reads your device's current settings on connect and never overwrites them automatically
+- Live controls for gaming mode, ANC, and EQ
+- Changes are applied to the device immediately and saved to your profile
+- Windows and Linux builds
+- No phone app required once your device is paired
+
+## Supported devices
+
+SoundCore-Desktop supports the Soundcore models below. The model ID is the value used in `config.toml` (`model = "..."`).
+
+<details>
+<summary><b>Show all supported models</b></summary>
+
+<br>
 
 | Device | Model ID |
 |--------|----------|
@@ -73,7 +96,7 @@ SoundCore-Desktop supports the following Soundcore models. The model ID is the v
 | Soundcore P31i | `SoundcoreD1202` |
 | Soundcore P40i | `SoundcoreA3955` |
 | Soundcore Q11i | `SoundcoreA3005` |
-| Soundcore Q20I | `SoundcoreA3004` |
+| Soundcore Q20i | `SoundcoreA3004` |
 | Soundcore Q30 / Life Q30 | `SoundcoreA3028` |
 | Soundcore R60i NC | `SoundcoreD1202C` |
 | Soundcore Sleep A30 | `SoundcoreD1301` |
@@ -86,58 +109,81 @@ SoundCore-Desktop supports the following Soundcore models. The model ID is the v
 | Soundcore V20i | `SoundcoreA3876` |
 | Soundcore Vortex | `SoundcoreA3031` |
 
-If your device is not listed, open **Protocol Lab** from Settings, capture its traffic, and send the generated report — that data is what is needed to add support.
+</details>
 
-## Key Features
+**Device not listed?** Open **Protocol Lab** from Settings, capture your device's traffic, and attach the generated report to a [new issue](https://github.com/pamod-madubashana/SoundCore-Desktop/issues/new). That data is what's needed to add support.
 
-- Runs in the system tray with a compact control panel
-- Reads your device's current settings the moment it connects (fetch-only — nothing is pushed back)
-- Supports quick toggles for gaming mode, ANC, and volume presets
-- Build targets for Windows and Linux
-- Minimal distraction and no phone app required once configured
+## Usage
 
-## Getting Started
+1. Launch SoundCore-Desktop. It appears in your system tray.
+2. Click the tray icon to open the control panel.
+3. Add your Soundcore device. It is auto-detected on most setups; if yours isn't, pick your model manually or set `model = "..."` in `config.toml` (see [Configuration](#configuration)).
+4. Change settings from the popup. Each change is written to the device immediately and saved to your profile.
+5. On the next connect, the app re-reads the device's settings, so the popup always reflects reality.
+
+### Tray controls
+
+| Action | Result |
+|--------|--------|
+| Left-click tray icon | Show / hide the control panel |
+| Right-click tray icon | Open the menu (Show / Hide, Quit) |
+
+## Configuration
+
+<!-- TODO: State where config.toml lives on each OS (e.g. Windows: %APPDATA%\..., Linux: ~/.config/...), and list the main options beyond `model`. -->
+
+The app reads its settings from `config.toml`. The most important option is `model`, which selects your device from the [supported devices](#supported-devices) table:
+
+```toml
+model = "SoundcoreA3951"
+```
+
+## Build from source
 
 ### Prerequisites
 
 - Rust (latest stable)
 - Windows 10/11 or Linux
-- Git submodules (`--recurse-submodules`)
+- Git, with submodules (the OpenSCQ30 dependency is a submodule)
 
-### Installation
+<!-- TODO: List the system libraries required on Linux (and WebView2 / MSVC build tools on Windows) if your UI toolkit needs them. Remove this comment if it only needs Rust. -->
+
+### Run in development
 
 ```bash
-# Clone the repository
 git clone --recurse-submodules https://github.com/pamod-madubashana/SoundCore-Desktop.git
-
-# Navigate to project directory
 cd SoundCore-Desktop
-
-# Run in development mode
 cargo run
 ```
 
-### Building
+Already cloned without submodules? Run `git submodule update --init --recursive`.
+
+### Production build
 
 ```bash
-# Build production bundle
 cargo build --release
 ```
 
-## Usage
+## Troubleshooting
 
-1. Launch SoundCore-Desktop; it will appear in your system tray
-2. Click the tray icon to open the control panel
-3. Add your Soundcore device (auto-detected on most setups)
-4. Use the app popup to change settings live — each change is written to the device immediately and saved to the synced profile
-5. On the next connect the app re-reads the device's settings, so the popup always reflects reality
+- **Device not detected:** make sure it is paired and connected over Bluetooth in your OS settings first, then reopen the control panel.
+- **Settings don't change:** confirm your `model` in `config.toml` matches your device's model ID exactly.
+- **Model not supported:** see [Device not listed?](#supported-devices).
 
-## Keyboard Shortcuts
+Still stuck? [Open an issue](https://github.com/pamod-madubashana/SoundCore-Desktop/issues) with your OS, device model, and app version.
 
-- **Left-click tray icon**: Show/hide control panel
-- **Right-click tray icon**: Open context menu (Show/Hide, Quit)
+## Contributing
 
+Issues and pull requests are welcome. For device support, the fastest help is a Protocol Lab report. For code changes, please open an issue first to discuss what you'd like to change.
+
+## License
+
+Released under the [MIT License](LICENSE).
 
 ## Credits
 
-- This project uses and credits [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30) for the underlying Soundcore Bluetooth support and device handling.
+Built on [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30), which provides the underlying Soundcore Bluetooth support and device handling.
+
+## Disclaimer
+
+SoundCore-Desktop is an unofficial, community project. It is not affiliated with, endorsed by, or sponsored by Soundcore or Anker Innovations. All product names and trademarks belong to their respective owners.
