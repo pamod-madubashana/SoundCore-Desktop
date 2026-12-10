@@ -178,7 +178,7 @@ Issues and pull requests are welcome. For device support, the fastest help is a 
 
 ## License
 
-Released under the [MIT License](LICENSE).
+Released under the GNU General Public License v3.0, the same license as OpenSCQ30, on which this project is built.
 
 ## Credits
 
