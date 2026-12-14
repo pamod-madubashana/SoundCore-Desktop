@@ -42,9 +42,15 @@ fn main() {
     fs::write(&dest, code).expect("failed to write embedded_devices.rs");
     println!("cargo:rerun-if-changed=assets/devices");
 
-    // dx hot-patch apply + full GPUI redraw needs a larger main stack.
+    // dx hot-patch apply + full GPUI redraw needs a larger main stack in dev
+    // builds. Release keeps an 8 MiB main stack: the 64 MiB dev reserve only
+    // inflates virtual/commit footprint without helping the shipped app.
     #[cfg(windows)]
-    println!("cargo:rustc-link-arg=/STACK:67108864");
+    if std::env::var("PROFILE").is_ok_and(|p| p == "release") {
+        println!("cargo:rustc-link-arg=/STACK:8388608");
+    } else {
+        println!("cargo:rustc-link-arg=/STACK:67108864");
+    }
 
     // Windows exe/window icon: PE resource ID 1 (gpui `load_icon` reads this).
     // Under `dx serve` the CLI injects its own winres .lib; linking both emits

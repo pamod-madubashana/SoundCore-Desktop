@@ -1,7 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::path::PathBuf;
-use std::sync::LazyLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use base64::Engine;
 
@@ -165,10 +165,27 @@ fn download_and_cache(model: &str, color_code: &str) -> anyhow::Result<PathBuf> 
     }
 }
 
-/// Look up an embedded device image by model + color code.
-/// Returns a base64 data URL ready for use in an <img> tag.
-/// Images are compiled into the binary at build time — works in dev, built, and packaged apps.
-pub fn bundled_image_url(model: &str, color_code: &str) -> Option<String> {
+/// Data-URL cache shared by bundled and downloaded device images. Encoding a
+/// ~200 KB PNG to base64 on every 900ms UI poll (the old behavior) churned
+/// hundreds of KB of allocations per poll; entries are now built once per
+/// (model, color) and handed out as `Arc<str>`.
+static URL_CACHE: LazyLock<Mutex<HashMap<String, Arc<str>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn cached_url(key: String, make: impl FnOnce() -> Option<String>) -> Option<Arc<str>> {
+    if let Some(hit) = URL_CACHE.lock().unwrap().get(&key) {
+        return Some(hit.clone());
+    }
+    let url = make()?;
+    let arc: Arc<str> = Arc::from(url.as_str());
+    URL_CACHE.lock().unwrap().insert(key, arc.clone());
+    Some(arc)
+}
+
+/// Look up an embedded device image by model + color code as a shared base64
+/// data URL. Images are compiled into the binary at build time — works in
+/// dev, built, and packaged apps.
+pub fn bundled_image_url_arc(model: &str, color_code: &str) -> Option<Arc<str>> {
     let product = normalize_model(model);
     let effective_color = if color_code.is_empty() {
         "1"
@@ -178,9 +195,29 @@ pub fn bundled_image_url(model: &str, color_code: &str) -> Option<String> {
     let color_name = color_code_to_name(effective_color);
     let filename = format!("{product}_{color_name}_com_device.png");
 
-    let bytes = get_embedded_image(&filename)?;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Some(format!("data:image/png;base64,{b64}"))
+    cached_url(format!("bundled:{filename}"), || {
+        let bytes = get_embedded_image(&filename)?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+        Some(format!("data:image/png;base64,{b64}"))
+    })
+}
+
+pub fn downloaded_image_url_arc(path: &Path) -> Option<Arc<str>> {
+    cached_url(format!("file:{}", path.display()), || {
+        let bytes = std::fs::read(path).ok()?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        Some(format!("data:image/png;base64,{b64}"))
+    })
+}
+
+/// Bundled image if present, else the downloaded cache file — as a shared,
+/// cached data URL.
+pub fn image_url_arc(model: &str, color_code: &str) -> Option<Arc<str>> {
+    if let Some(url) = bundled_image_url_arc(model, color_code) {
+        return Some(url);
+    }
+    let path = get_or_download(model, color_code)?;
+    downloaded_image_url_arc(&path)
 }
 
 include!(concat!(env!("OUT_DIR"), "/embedded_devices.rs"));
@@ -241,7 +278,7 @@ mod tests {
             ("SoundcoreA3330", "1"),
         ] {
             assert!(
-                bundled_image_url(model, color).is_some(),
+                bundled_image_url_arc(model, color).is_some(),
                 "missing bundled image for {model} color {color}"
             );
         }

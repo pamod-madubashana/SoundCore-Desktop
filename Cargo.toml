@@ -10,14 +10,19 @@ build = "build.rs"
 name = "soundcore-desktop"
 path = "src/main.rs"
 
+[features]
+# GPUI live hot-patching (`dx serve --hot-patch --features hot-reload`).
+# Off by default: the feature links subsecond + a websocket client into the
+# binary and instruments every GPUI function with redirect thunks, which
+# measurably inflates resident pages in the shipped tray app (see
+# `test/SoundCore-Desktop.DMP` analysis). Opt in only for dev hot-patching.
+hot-reload = ["gpui/hot-reload"]
+
 [dependencies]
 # `wayland` is gpui's own feature gate for `WindowKind::LayerShell`; it is on by
 # default, but listing it here keeps that guarantee explicit (the Wayland
 # placement path in platform/session.rs compiles against it).
-gpui = { git = "https://github.com/zed-industries/zed", features = [
-    "hot-reload",
-    "wayland",
-] }
+gpui = { git = "https://github.com/zed-industries/zed", features = ["wayland"] }
 # `wayland`/`x11` are opt-in in gpui_platform. Without at least one, gpui_linux
 # builds with no display backend: windows are never mapped, no display library
 # is even loaded, and the app runs headless with an unreachable UI.
@@ -59,6 +64,7 @@ windows = { version = "0.62", features = [
     "Devices_Radios",
     "Foundation",
     "Win32_System_Registry",
+    "Win32_System_Threading",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",

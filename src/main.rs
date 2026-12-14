@@ -27,7 +27,6 @@ use std::{
     time::Duration,
 };
 
-use base64::Engine;
 use config::Config;
 use gpui::{
     App, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point,
@@ -51,7 +50,7 @@ const NOTIFICATION_DURATION: Duration = Duration::from_millis(3200);
 const NOTIFICATION_W: f32 = 360.0;
 const NOTIFICATION_H: f32 = 110.0;
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "hot-reload"))]
 fn fix_redirect_thunks() {
     use std::ffi::c_void;
 
@@ -153,6 +152,10 @@ pub struct AppState {
     pub update_progress: Mutex<Option<updater::UpdateProgress>>,
     /// Runtime for async commands (bluetooth status, update check/download).
     pub runtime: tokio::runtime::Runtime,
+    /// Whether the main window is currently on screen. The app-level
+    /// connection watcher uses it to toast connect/disconnect only while the
+    /// window is gone (destroyed on hide); the visible RootView toasts itself.
+    pub window_visible: AtomicBool,
 }
 
 /// Process-wide state, set once in `run()`. Tray callbacks and UI poll loops
@@ -181,6 +184,15 @@ fn notification_window()
     NOTIFICATION_WINDOW.get_or_init(|| Mutex::new(None))
 }
 
+/// Single write path for window visibility: the GPUI watcher reads
+/// `AppState::window_visible`, the worker's poll cadence reads its mirror in
+/// `SharedState`.
+fn set_window_visible(visible: bool) {
+    let st = state();
+    st.window_visible.store(visible, Ordering::SeqCst);
+    st.worker.state.ui_visible.store(visible, Ordering::SeqCst);
+}
+
 fn cancel_pending_hide() {
     let st = state();
     st.show_epoch.fetch_add(1, Ordering::SeqCst);
@@ -190,7 +202,9 @@ fn cancel_pending_hide() {
 #[derive(Clone, Serialize)]
 pub struct PendingNotification {
     pub name: String,
-    pub image: Option<String>,
+    /// Shared data URL (base64 PNG cached per model/color) — cloning is a
+    /// refcount bump, not a ~300 KB string copy per poll/render.
+    pub image: Option<Arc<str>>,
     pub status: String,
     pub battery: Option<BatteryInfo>,
 }
@@ -214,7 +228,8 @@ pub struct DeviceStateDto {
     pub apply_delay_seconds: u64,
     pub connected: bool,
     pub message: String,
-    pub image: Option<String>,
+    /// Shared data URL (see `PendingNotification::image`).
+    pub image: Option<Arc<str>>,
     pub color: Option<String>,
     pub categories: Vec<CategoryDto>,
     pub capabilities: Option<soundcore_protocol::DeviceCapabilities>,
@@ -225,13 +240,13 @@ pub struct DeviceStateDto {
     pub battery_case: Option<i32>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct CategoryDto {
     pub id: String,
     pub settings: Vec<SettingDto>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 pub struct SettingDto {
     pub id: String,
     #[serde(flatten)]
@@ -312,15 +327,14 @@ fn extract_battery_from_snapshot(
     let mut case = None;
     for (_cat, settings) in snapshot {
         for (id, setting) in settings {
-            let id_str = id.to_string();
-            if id_str == "batteryLevelLeft" {
-                left = battery_pct_from_setting(setting);
-            } else if id_str == "batteryLevelRight" {
-                right = battery_pct_from_setting(setting);
-            } else if id_str == "batteryLevel" {
-                combined = battery_pct_from_setting(setting);
-            } else if id_str == "caseBatteryLevel" {
-                case = battery_pct_from_setting(setting);
+            // Match the enum directly: `id.to_string()` allocated a String for
+            // every setting on every 900ms poll.
+            match id {
+                SettingId::BatteryLevelLeft => left = battery_pct_from_setting(setting),
+                SettingId::BatteryLevelRight => right = battery_pct_from_setting(setting),
+                SettingId::BatteryLevel => combined = battery_pct_from_setting(setting),
+                SettingId::CaseBatteryLevel => case = battery_pct_from_setting(setting),
+                _ => {}
             }
         }
     }
@@ -339,11 +353,41 @@ pub fn get_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// Resolve a device's display image as a shared data URL. Bundled/downloaded
+/// images are cached by (model, color) inside `device::images`, so per-poll
+/// resolution is a hash lookup + `Arc` clone instead of a fresh base64 encode
+/// of a ~200 KB PNG every 900ms.
+fn resolve_device_image(d: &config::DeviceConfig) -> Option<Arc<str>> {
+    if let Some(custom) = &d.image {
+        return Some(Arc::<str>::from(custom.as_str()));
+    }
+    let color = d.color.as_deref().unwrap_or("1");
+    device_images::image_url_arc(&d.model, color)
+}
+
+/// Strip a leading "soundcore " prefix (preserving the original casing of the
+/// remainder); fall back to the model when the name is empty. Shared by the
+/// DTO path (`ui::data::display_device_name`) and the connection watcher.
+pub fn display_device_name(raw: &str, model: &str) -> String {
+    let n = raw.trim();
+    let lower = n.to_lowercase();
+    if let Some(rest) = lower.strip_prefix("soundcore ") {
+        let skip = n.len() - rest.len();
+        n[skip..].trim().to_string()
+    } else if n.is_empty() {
+        model.to_string()
+    } else {
+        n.to_string()
+    }
+}
+
 pub fn get_states(state: &AppState) -> Vec<DeviceStateDto> {
-    let mut cfg = state.config.lock().unwrap().clone();
-    config::sort_devices_by_recency(&mut cfg.devices);
+    // Clone only the device list (not the whole Config incl. EQ presets) —
+    // this runs on every UI poll.
+    let mut devices = state.config.lock().unwrap().devices.clone();
+    config::sort_devices_by_recency(&mut devices);
     let map = state.worker.state.devices.lock().unwrap();
-    cfg.devices
+    devices
         .iter()
         .map(|d| {
             let live = MacAddr6::from_str(d.mac_address.trim())
@@ -385,17 +429,7 @@ pub fn get_states(state: &AppState) -> Vec<DeviceStateDto> {
                 apply_delay_seconds: d.apply_delay_seconds,
                 connected,
                 message,
-                image: d.image.clone().or_else(|| {
-                    let c = d.color.as_deref().unwrap_or("1");
-                    if let Some(url) = device_images::bundled_image_url(&d.model, c) {
-                        return Some(url);
-                    }
-                    device_images::get_or_download(&d.model, c).and_then(|p| {
-                        let bytes = std::fs::read(&p).ok()?;
-                        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                        Some(format!("data:image/png;base64,{b64}"))
-                    })
-                }),
+                image: resolve_device_image(d),
                 color: d.color.clone(),
                 categories,
                 capabilities,
@@ -407,6 +441,163 @@ pub fn get_states(state: &AppState) -> Vec<DeviceStateDto> {
             }
         })
         .collect()
+}
+
+/// Minimal per-device connection snapshot for the app-level watcher: no
+/// category clones, no settings serialization — just identity, connection,
+/// battery, and the shared image URL.
+#[derive(Clone)]
+#[allow(dead_code)] // `connected` is informational; the watcher keys off OS state
+struct LightDevice {
+    mac: String,
+    name: String,
+    image: Option<Arc<str>>,
+    connected: bool,
+    battery: (Option<i32>, Option<i32>, Option<i32>, Option<i32>),
+}
+
+fn light_devices(state: &AppState) -> Vec<LightDevice> {
+    let devices = state.config.lock().unwrap().devices.clone();
+    let map = state.worker.state.devices.lock().unwrap();
+    devices
+        .iter()
+        .map(|d| {
+            let live = MacAddr6::from_str(d.mac_address.trim())
+                .ok()
+                .and_then(|m| map.get(&m));
+            match live {
+                Some(s) => LightDevice {
+                    mac: d.mac_address.clone(),
+                    name: display_device_name(&d.name, &d.model),
+                    image: resolve_device_image(d),
+                    connected: s.connected,
+                    battery: s
+                        .snapshot
+                        .as_ref()
+                        .map(extract_battery_from_snapshot)
+                        .unwrap_or((None, None, None, None)),
+                },
+                None => LightDevice {
+                    mac: d.mac_address.clone(),
+                    name: display_device_name(&d.name, &d.model),
+                    image: resolve_device_image(d),
+                    connected: false,
+                    battery: (None, None, None, None),
+                },
+            }
+        })
+        .collect()
+}
+
+/// Per-device OS-level connectivity (cached Bluetooth device list — no
+/// signals sent to the device) paired with the light snapshot used for toast
+/// name/image/battery. The blocking OS probe runs on GPUI's background
+/// executor, never the main thread.
+async fn os_state_map(
+    executor: &gpui::BackgroundExecutor,
+) -> std::collections::HashMap<String, (bool, LightDevice)> {
+    use std::collections::HashMap;
+    let devices_cfg = state().config.lock().unwrap().devices.clone();
+    let lights: HashMap<String, LightDevice> = light_devices(state())
+        .into_iter()
+        .map(|d| (d.mac.clone(), d))
+        .collect();
+    executor
+        .spawn(async move {
+            let mut map: HashMap<String, (bool, LightDevice)> = HashMap::new();
+            for d in &devices_cfg {
+                if let Ok(mac) = MacAddr6::from_str(d.mac_address.trim()) {
+                    let conn = worker::os_connected_blocking(mac);
+                    if let Some(light) = lights.get(&d.mac_address) {
+                        map.insert(d.mac_address.clone(), (conn, light.clone()));
+                    }
+                }
+            }
+            map
+        })
+        .await
+}
+
+/// Toasts connect/disconnect while the main window is not on screen.
+///
+/// The window now exists only while visible (created on show, destroyed on
+/// hide — see `show_window_now`/`hide_window_now`), so the RootView poll that
+/// used to detect these changes is gone while hidden. Connectivity here is
+/// OS-level only (`os_connected_blocking`, cached device list — no Bluetooth
+/// signals to the device), checked once per 5 minutes while hidden. While
+/// the window is visible this watcher only keeps its baseline in sync,
+/// silently: the RootView's own diff owns toasts then.
+fn spawn_connection_watcher(cx: &mut App) {
+    use std::collections::HashMap;
+    cx.spawn(async move |cx| {
+        let mut prev: HashMap<String, (bool, LightDevice)> =
+            os_state_map(cx.background_executor()).await;
+        let mut was_visible = state().window_visible.load(Ordering::SeqCst);
+        loop {
+            // Sleep in 5s slices up to the 5-minute cadence, waking early on
+            // a visibility flip so the baseline resyncs promptly on hide/show.
+            let mut waited = Duration::ZERO;
+            loop {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                waited += Duration::from_secs(5);
+                let vis = state().window_visible.load(Ordering::SeqCst);
+                if vis != was_visible || waited >= Duration::from_secs(300) {
+                    was_visible = vis;
+                    break;
+                }
+            }
+
+            let cur = os_state_map(cx.background_executor()).await;
+            let st = state();
+            let notify = !was_visible && st.config.lock().unwrap().notify_connect;
+            let mut toasts: Vec<(String, Option<Arc<str>>, String, LightDevice)> = Vec::new();
+            if notify {
+                for (mac, (conn, light)) in &cur {
+                    if prev.get(mac).map(|(c, _)| *c) != Some(*conn) {
+                        toasts.push((
+                            light.name.clone(),
+                            light.image.clone(),
+                            if *conn {
+                                "Connected".into()
+                            } else {
+                                "Disconnected".into()
+                            },
+                            light.clone(),
+                        ));
+                    }
+                }
+                for (mac, (was_conn, old)) in &prev {
+                    if !cur.contains_key(mac) && *was_conn {
+                        toasts.push((
+                            old.name.clone(),
+                            old.image.clone(),
+                            "Disconnected".into(),
+                            old.clone(),
+                        ));
+                    }
+                }
+            }
+            prev = cur;
+
+            if !toasts.is_empty() {
+                let _ = cx.update(|cx| {
+                    for (name, image, status, d) in toasts {
+                        let _ = show_notification(
+                            cx,
+                            name,
+                            image,
+                            status,
+                            d.battery.0,
+                            d.battery.1,
+                            d.battery.2,
+                            d.battery.3,
+                        );
+                    }
+                });
+            }
+        }
+    })
+    .detach();
 }
 
 pub fn save_config(state: &AppState, new_config: Config) -> Result<(), String> {
@@ -634,12 +825,44 @@ pub fn open_url(url: String) {
 #[cfg(windows)]
 pub fn hide_window_now(cx: &mut App) {
     cancel_pending_hide();
+    // Mark hidden up front: the worker cadence / connection watcher key off
+    // this flag, and `schedule_window_destroy` must not mistake the leaving
+    // window for a re-shown one (it previously checked this flag while it
+    // was still true, so the destroy always aborted and the hidden window —
+    // with its renderer/GPU heaps — lived for the whole session).
+    set_window_visible(false);
     let handle = *main_window().lock().unwrap();
-    if let Some(h) = handle
-        && let Some(snap) = shell::snapshot(h, cx)
-    {
+    let Some(h) = handle else { return };
+    if let Some(snap) = shell::snapshot(h, cx) {
         shell::animate(snap, shell::Anim::Hide);
     }
+    // Destroy the window once the slide-out animation finishes (350ms in
+    // `shell::Snap::hide_blocking`) so a hidden tray app retains no GPUI
+    // renderer/DirectX surfaces — those mapped GPU sections and driver
+    // heaps were the bulk of the steady-state footprint. A show before the
+    // delay fires bumps `show_epoch` (via `cancel_pending_hide`) and aborts
+    // the destroy. Mirrors the Linux hide path, which destroys immediately.
+    schedule_window_destroy(cx, h, Duration::from_millis(400));
+}
+
+/// Destroy `h` after `delay` unless the window was shown in the meantime
+/// (epoch bumped by `show_window_now` via `cancel_pending_hide`).
+#[cfg(windows)]
+fn schedule_window_destroy(cx: &mut App, h: gpui::WindowHandle<ui::RootView>, delay: Duration) {
+    let epoch = state().show_epoch.load(Ordering::SeqCst);
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(delay).await;
+        let _ = cx.update(|cx| {
+            if epoch != state().show_epoch.load(Ordering::SeqCst) {
+                return;
+            }
+            set_window_visible(false);
+            let _ = h.update(cx, |_, window, _| window.remove_window());
+            *main_window().lock().unwrap() = None;
+            tracing::debug!("main window destroyed (idle footprint released)");
+        });
+    })
+    .detach();
 }
 
 /// Hide the main window by destroying its surface.
@@ -650,6 +873,7 @@ pub fn hide_window_now(cx: &mut App) {
 #[cfg(not(windows))]
 pub fn hide_window_now(cx: &mut App) {
     cancel_pending_hide();
+    set_window_visible(false);
     state().auto_hide_armed.store(false, Ordering::SeqCst);
     let handle = main_window().lock().unwrap().take();
     if let Some(h) = handle {
@@ -672,6 +896,7 @@ pub fn show_window_now(cx: &mut App) {
                 view.focus_handle.focus(window, cx);
                 window.activate_window();
             });
+            set_window_visible(true);
         }
         Err(err) => {
             tracing::error!("failed to open main window: {err:#}");
@@ -695,7 +920,18 @@ pub fn show_window_now(cx: &mut App) {
     cancel_pending_hide();
     let epoch = state().show_epoch.load(Ordering::SeqCst);
     let handle = *main_window().lock().unwrap();
-    let Some(h) = handle else { return };
+    // The window only exists while visible (destroyed on hide), so a show
+    // after hiding recreates it — same lifecycle as Linux.
+    let h = match handle {
+        Some(h) => h,
+        None => match open_main_window(cx) {
+            Ok(h) => h,
+            Err(err) => {
+                tracing::error!("failed to open main window: {err:#}");
+                return;
+            }
+        },
+    };
 
     // Position off-screen below + show (one main-thread update).
     // Topmost/bottom-right run once in finish_show after the show
@@ -718,6 +954,7 @@ pub fn show_window_now(cx: &mut App) {
     if prepared.is_err() {
         return;
     }
+    set_window_visible(true);
 
     cx.spawn(async move |cx| {
         cx.background_executor().timer(AUTO_HIDE_ARM_DELAY).await;
@@ -847,7 +1084,7 @@ pub fn get_platform_info() -> platform::PlatformInfo {
 pub fn show_notification(
     cx: &mut App,
     name: String,
-    image: Option<String>,
+    image: Option<Arc<str>>,
     status: String,
     battery_left: Option<i32>,
     battery_right: Option<i32>,
@@ -1024,7 +1261,11 @@ fn load_tray_icon() -> Option<Icon> {
 #[cfg(windows)]
 fn toggle_window(cx: &mut App) {
     let handle = *main_window().lock().unwrap();
-    let Some(h) = handle else { return };
+    let Some(h) = handle else {
+        // No window (destroyed on hide): showing recreates it.
+        show_window_now(cx);
+        return;
+    };
     // Visibility, not focus: SW_SHOWNOACTIVATE leaves the window inactive
     // after show, so is_window_active() would stay false (matches Tauri
     // is_visible()).
@@ -1094,8 +1335,10 @@ fn setup_tray(cx: &mut App) {
     cx.spawn(async move |cx| {
         let _keep_alive = &tray;
         loop {
+            // 100ms poll (was 50ms): tray-click latency stays imperceptible
+            // while halving idle wakeups for the life of the tray process.
             cx.background_executor()
-                .timer(Duration::from_millis(50))
+                .timer(Duration::from_millis(100))
                 .await;
             let mut toggle = false;
             let mut quit = false;
@@ -1215,6 +1458,7 @@ fn open_main_window(cx: &mut App) -> gpui::Result<gpui::WindowHandle<ui::RootVie
     // surface anchored to the work area; everywhere else the bounds above are
     // what place the window.
     let layer_kind = shell::placement_kind("soundcore-desktop", shell::MARGIN_Y);
+    let started = std::time::Instant::now();
     let handle = match cx.open_window(
         options(layer_kind.clone().unwrap_or(WindowKind::PopUp)),
         &build,
@@ -1227,6 +1471,7 @@ fn open_main_window(cx: &mut App) -> gpui::Result<gpui::WindowHandle<ui::RootVie
         }
         Err(err) => return Err(err),
     };
+    tracing::info!("open_main_window created in {:?}", started.elapsed());
 
     // Window exists but is still hidden. Topmost is safe early;
     // finish_show re-asserts it after the show animation.
@@ -1295,7 +1540,24 @@ fn spawn_auto_detect(cx: &App) {
                             let _ = st.worker.tx.send(Command::UpdateConfig(cfg));
                         }
                     }
-                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    // Scan cadence: every 10s while the window is open; once
+                    // per 5 minutes while hidden (BT inquiry scans are radio
+                    // activity). Sliced in 5s steps so opening the window
+                    // resumes discovery promptly.
+                    let mut waited = Duration::ZERO;
+                    loop {
+                        let target = if st.window_visible.load(Ordering::SeqCst) {
+                            Duration::from_secs(10)
+                        } else {
+                            Duration::from_secs(300)
+                        };
+                        if waited >= target {
+                            break;
+                        }
+                        let step = Duration::from_secs(5).min(target - waited);
+                        tokio::time::sleep(step).await;
+                        waited += step;
+                    }
                 }
             });
         })
@@ -1305,9 +1567,10 @@ fn spawn_auto_detect(cx: &App) {
 pub fn run() {
     init_logging();
 
-    // Second launch on Linux: signal the primary to toggle its window and exit.
-    // Must run before worker/config side effects so menu re-clicks stay cheap.
-    #[cfg(target_os = "linux")]
+    // Second launch (Linux socket / Windows named mutex+event): signal the
+    // primary to show its window and exit. Must run before worker/config
+    // side effects so menu re-clicks stay cheap.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     match platform::single_instance::init() {
         Ok(true) => {}
         Ok(false) => return,
@@ -1326,6 +1589,9 @@ pub fn run() {
     // code with a large stack frame probes far past the guard page and overflows the stack.
     // Rewrite each such thunk to `mov r11, <addr>; jmp r11` (R11 is volatile and preserved by
     // `_chkstk` itself), leaving RAX intact.
+    // Only with gpui's `hot-reload` feature (`gpui::subsecond` doesn't exist
+    // without it): shipped builds skip the subsecond runtime entirely.
+    #[cfg(feature = "hot-reload")]
     gpui::subsecond::register_handler(std::sync::Arc::new(|| {
         #[cfg(windows)]
         fix_redirect_thunks();
@@ -1357,6 +1623,7 @@ pub fn run() {
         auto_hide_armed: AtomicBool::new(false),
         update_progress: Mutex::new(None),
         runtime,
+        window_visible: AtomicBool::new(false),
     });
     let _ = STATE.set(state);
     if is_update_restart(crate::state()) {
@@ -1368,23 +1635,23 @@ pub fn run() {
     platform::choose_backend(gpui_platform::application()).run(move |cx: &mut App| {
         spawn_auto_detect(cx);
         setup_tray(cx);
-        // Menu/second-launch IPC: hop toggle requests onto the main thread.
-        #[cfg(target_os = "linux")]
+        spawn_connection_watcher(cx);
+        // Menu/second-launch IPC: hop show requests onto the main thread.
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         spawn_single_instance_poll(cx);
         // Hiding on Linux destroys the window (Wayland has no client-side
         // hide), and the default quit mode off macOS is LastWindowClosed -
         // which would make the first hide terminate the whole tray app. A tray
-        // app exits only via its own Quit item.
-        #[cfg(not(windows))]
+        // app exits only via its own Quit item. This must be Explicit on
+        // Windows too: the window is now destroyed on hide there as well, and
+        // LastWindowClosed would quit the process on the first hide (or when
+        // a notification window closes while the main window is gone).
         cx.set_quit_mode(gpui::QuitMode::Explicit);
-        // Windows opens the window up front and keeps it hidden via `show:
-        // false`. That field is ignored on Linux, where mapping the surface is
-        // what shows it - so opening here would pop the UI open uninvited.
-        // `show_window_now` creates it on demand instead.
-        #[cfg(windows)]
-        if let Err(err) = open_main_window(cx) {
-            tracing::error!("failed to open main window: {err:#}");
-        }
+        // The main window is created on first show (and destroyed on hide) on
+        // every platform: a hidden tray app must not retain a GPUI renderer,
+        // DirectX surfaces, or the Intel driver heaps they pull in. Opening
+        // it up front here (Windows `show: false` used to) kept all of that
+        // resident for the whole session.
         // Interactive Linux launch (no --hidden): show the UI. Windows keeps
         // tray-only startup (window already open, held hidden).
         #[cfg(not(windows))]
@@ -1436,24 +1703,41 @@ pub fn run() {
     });
 }
 
-/// Drain single-instance IPC and toggle the main window on the GPUI thread.
-#[cfg(target_os = "linux")]
+/// Drain single-instance IPC and show the main window on the GPUI thread.
+/// A second launch means "open the running app", not toggle: show when
+/// hidden, activate (raise/focus) when already visible.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn spawn_single_instance_poll(cx: &mut App) {
     use platform::single_instance::ControlMsg;
 
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor()
-                .timer(Duration::from_millis(50))
+                .timer(Duration::from_millis(100))
                 .await;
-            let toggle =
+            let show =
                 platform::single_instance::try_recv().any(|msg| matches!(msg, ControlMsg::Toggle));
-            if toggle {
-                let _ = cx.update(|cx| toggle_window(cx));
+            if show {
+                let _ = cx.update(|cx| show_window_from_ipc(cx));
             }
         }
     })
     .detach();
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn show_window_from_ipc(cx: &mut App) {
+    #[cfg(windows)]
+    if let Some(h) = *main_window().lock().unwrap() {
+        let visible = h
+            .update(cx, |_, window, _| shell::is_visible(window))
+            .unwrap_or(false);
+        if visible {
+            let _ = h.update(cx, |_, window, _| window.activate_window());
+            return;
+        }
+    }
+    show_window_now(cx);
 }
 
 // ---- logging (ported from Tauri shell) ----

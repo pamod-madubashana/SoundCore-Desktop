@@ -13,20 +13,13 @@ const H: usize = 560;
 /// Render scale for crispness on HiDPI.
 const SS: usize = 2;
 
-/// Generate RGBA background at 2x, return PNG bytes. Cached.
-pub fn png_bytes() -> &'static [u8] {
-    static CACHE: OnceLock<Vec<u8>> = OnceLock::new();
-    CACHE.get_or_init(render)
-}
-
-/// Cached GPUI image for the root window paint (gradient + glows).
+/// Cached GPUI image for the root window paint (gradient + glows). The PNG
+/// bytes are handed straight to `Image` (which retains them); previously a
+/// second static copy of the encoded PNG was kept alongside for no caller.
 pub fn image() -> &'static std::sync::Arc<gpui::Image> {
     static CACHE: OnceLock<std::sync::Arc<gpui::Image>> = OnceLock::new();
     CACHE.get_or_init(|| {
-        std::sync::Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
-            png_bytes().to_vec(),
-        ))
+        std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, render()))
     })
 }
 

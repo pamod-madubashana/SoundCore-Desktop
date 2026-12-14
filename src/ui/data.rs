@@ -472,17 +472,7 @@ pub fn header_batteries(d: &DeviceStateDto) -> Vec<(String, i32)> {
 
 /// Strip leading "soundcore " from the display name (App.tsx header).
 pub fn display_device_name(d: &DeviceStateDto) -> String {
-    let n = d.name.trim();
-    let lower = n.to_lowercase();
-    if let Some(rest) = lower.strip_prefix("soundcore ") {
-        // Preserve original casing after the prefix
-        let skip = n.len() - rest.len();
-        n[skip..].trim().to_string()
-    } else if n.is_empty() {
-        d.model.clone()
-    } else {
-        n.to_string()
-    }
+    crate::display_device_name(&d.name, &d.model)
 }
 
 /// Toggle settings for the quick-toggles list.

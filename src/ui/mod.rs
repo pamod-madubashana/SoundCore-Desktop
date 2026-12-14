@@ -111,8 +111,9 @@ impl RootView {
                 let progress = crate::capture_progress(state());
                 let encrypt = this
                     .update(&mut *cx, |view, cx| {
-                        view.apply_states(next, cx);
+                        let changed = view.apply_states(next, cx);
                         view.capture_frames = capture;
+                        let progress_before = view.protocol_capture_progress;
                         let mut encrypt = None;
                         if view.protocol_capture_progress.is_some() {
                             if view.protocol_capture_encrypting {
@@ -149,7 +150,9 @@ impl RootView {
                                 view.protocol_capture_progress = None;
                             }
                         }
-                        cx.notify();
+                        if changed || view.protocol_capture_progress != progress_before {
+                            cx.notify();
+                        }
                         encrypt
                     })
                     .ok()
@@ -201,20 +204,15 @@ impl RootView {
                 cx.background_executor()
                     .timer(Duration::from_millis(2000))
                     .await;
-                let (bt, scan) = std::thread::spawn(|| {
-                    let st = state();
-                    let bt = crate::get_bluetooth_status(st);
-                    let scan = get_scan(st);
-                    (bt, scan)
-                })
-                .join()
-                .unwrap_or((
-                    true,
-                    ScanDto {
-                        scanning: false,
-                        results: vec![],
-                    },
-                ));
+                // Run on GPUI's pooled background executor instead of spawning
+                // a fresh OS thread every 2s.
+                let (bt, scan) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let st = state();
+                        (crate::get_bluetooth_status(st), get_scan(st))
+                    })
+                    .await;
                 this.update(&mut *cx, |view, cx| {
                     if view.bt_on != Some(bt) || view.scanning != scan.scanning {
                         view.bt_on = Some(bt);
@@ -226,43 +224,62 @@ impl RootView {
             }
         });
 
-        // One-shot update check on mount (blocks; run off-main).
+        // One-shot update check per process (blocks; run off-main). The
+        // window is recreated on every show, so without this guard every
+        // open would spawn a fresh thread and re-run the network check.
         let update_task: Task<()> = cx.spawn(async move |this, cx| {
-            let info = std::thread::spawn(|| match crate::check_update(state()) {
-                Ok(info) => Some(Ok(info)),
-                Err(e) => {
-                    if e.contains("up to date") || e.contains("No update available") {
-                        None
-                    } else {
-                        Some(Err(e))
-                    }
-                }
-            })
-            .join()
-            .unwrap_or(None);
-            match info {
-                Some(Ok(info)) => {
+            if UPDATE_CHECKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                if let Some(info) = update_info_cache().lock().unwrap().clone() {
                     this.update(&mut *cx, |view, cx| {
                         view.update_info = Some(info);
                         cx.notify();
                     })
                     .ok();
                 }
-                Some(Err(e)) => {
-                    this.update(&mut *cx, |view, cx| {
-                        view.update_error = Some(e);
-                        cx.notify();
-                    })
-                    .ok();
+            } else {
+                let info = std::thread::spawn(|| match crate::check_update(state()) {
+                    Ok(info) => Some(Ok(info)),
+                    Err(e) => {
+                        if e.contains("up to date") || e.contains("No update available") {
+                            None
+                        } else {
+                            Some(Err(e))
+                        }
+                    }
+                })
+                .join()
+                .unwrap_or(None);
+                match info {
+                    Some(Ok(info)) => {
+                        *update_info_cache().lock().unwrap() = Some(info.clone());
+                        this.update(&mut *cx, |view, cx| {
+                            view.update_info = Some(info);
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                    Some(Err(e)) => {
+                        this.update(&mut *cx, |view, cx| {
+                            view.update_error = Some(e);
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                    None => {}
                 }
-                None => {}
             }
             // Progress is polled lightly while an update may be in flight.
+            // Skip the main-thread hop entirely while progress is unchanged.
+            let mut announced: Option<Option<UpdateProgress>> = None;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(500))
                     .await;
                 let prog = get_update_progress(state());
+                if announced.as_ref() == Some(&prog) {
+                    continue;
+                }
+                announced = Some(prog.clone());
                 let has_state = this
                     .update(&mut *cx, |view, cx| {
                         if view.update_progress != prog {
@@ -358,7 +375,15 @@ impl RootView {
         view
     }
 
-    fn apply_states(&mut self, next: Vec<DeviceStateDto>, cx: &mut Context<Self>) {
+    fn apply_states(&mut self, next: Vec<DeviceStateDto>, cx: &mut Context<Self>) -> bool {
+        // Unchanged snapshot: skip the settings-map rebuild and render notify
+        // entirely. Most 900ms polls are no-ops (device state rarely changes
+        // between polls); re-serializing every setting + re-rendering on
+        // every poll was the main source of allocation churn / page faults.
+        // Returns whether state changed (and a notify was issued).
+        if self.prev_connected.is_some() && states_equal(&self.devices, &next) {
+            return false;
+        }
         if let Some(prev) = &self.prev_connected {
             let notify = crate::get_config(crate::state()).notify_connect;
             if notify {
@@ -462,6 +487,7 @@ impl RootView {
             }
         }
         cx.notify();
+        true
     }
 
     /// SE active section: optimistic pending wins for 2000ms.
@@ -492,19 +518,26 @@ impl RootView {
         let Some(mac) = self.active_device().map(|d| d.mac_address.clone()) else {
             return;
         };
-        let s = self.settings_for(&mac);
-        let Some(vol) = s.get("volumeAdjustments") else {
+        // Collect into owned values first so the settings borrow ends before
+        // mutating `self` (disjoint-field borrows don't apply through a
+        // `&self` method return).
+        let values: Option<Vec<i16>> = {
+            let s = self.settings_for(&mac);
+            s.get("volumeAdjustments").map(|vol| {
+                vol.get("value")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_i64().map(|n| n as i16))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+        };
+        let Some(values) = values else {
             return;
         };
-        self.eq_draft = vol
-            .get("value")
-            .and_then(|v| v.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_i64().map(|n| n as i16))
-                    .collect()
-            })
-            .unwrap_or_default();
+        self.eq_draft = values;
         self.eq_drag_band = None;
     }
 
@@ -664,7 +697,7 @@ impl RootView {
         let settings = self
             .active_device()
             .map(|d| self.settings_for(&d.mac_address))
-            .unwrap_or_default();
+            .unwrap_or_else(|| empty_settings());
         let values: Vec<i16> = settings
             .get("volumeAdjustments")
             .and_then(|value| value.get("value"))
@@ -713,8 +746,8 @@ impl RootView {
         let settings = self
             .active_device()
             .map(|d| self.settings_for(&d.mac_address))
-            .unwrap_or_default();
-        let matched = data::match_custom_preset(&settings, &self.eq_presets);
+            .unwrap_or_else(|| empty_settings());
+        let matched = data::match_custom_preset(settings, &self.eq_presets);
         self.eq_active_preset = matched
             .and_then(|name| self.eq_presets.iter().find(|preset| preset.name == name))
             .or_else(|| self.eq_presets.first())
@@ -751,8 +784,10 @@ impl RootView {
         self.devices.iter().find(|d| d.connected)
     }
 
-    /// Settings map for a device by MAC (empty if unknown).
-    pub fn cached_settings(&self, mac: &str) -> data::SettingsMap {
+    /// Settings map for a device by MAC (empty if unknown). Borrowed: the
+    /// old owned return deep-cloned the whole `HashMap<String, Value>` on
+    /// every call ΓÇö several times per render, 900ms poll after poll.
+    pub fn cached_settings(&self, mac: &str) -> &data::SettingsMap {
         self.settings_for(mac)
     }
 
@@ -764,8 +799,10 @@ impl RootView {
             .collect();
     }
 
-    fn settings_for(&self, mac: &str) -> data::SettingsMap {
-        self.settings_cache.get(mac).cloned().unwrap_or_default()
+    fn settings_for(&self, mac: &str) -> &data::SettingsMap {
+        self.settings_cache
+            .get(mac)
+            .unwrap_or_else(|| empty_settings())
     }
 
     pub(crate) fn frame_analysis(
@@ -799,7 +836,12 @@ impl RootView {
     }
 
     pub(crate) fn settle_toggle_overrides(&mut self, mac: &str) {
-        let settings = self.settings_for(mac);
+        // Direct field access: disjoint-field borrows (settings_cache read +
+        // toggle_local write) are allowed, unlike through `settings_for`.
+        let settings: &data::SettingsMap = self
+            .settings_cache
+            .get(mac)
+            .unwrap_or_else(|| empty_settings());
         self.toggle_local.retain(|id, (expected, started)| {
             let polled = settings
                 .get(id)
@@ -817,12 +859,15 @@ impl RootView {
         if owner != mac {
             return;
         }
-        let settings = self.settings_for(mac);
-        let polled = settings
-            .get("spatialAudioMode")
-            .and_then(|value| value.get("value"))
-            .and_then(|value| value.as_str());
-        if polled == Some(mode.as_str()) || started.elapsed() >= Duration::from_secs(5) {
+        let done = {
+            let settings = self.settings_for(mac);
+            settings
+                .get("spatialAudioMode")
+                .and_then(|value| value.get("value"))
+                .and_then(|value| value.as_str())
+                == Some(mode.as_str())
+        };
+        if done || started.elapsed() >= Duration::from_secs(5) {
             self.spatial_local = None;
         }
     }
@@ -917,11 +962,25 @@ impl RootView {
     }
 }
 
+static UPDATE_CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static UPDATE_INFO_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<UpdateInfo>>> =
+    std::sync::OnceLock::new();
+
+fn update_info_cache() -> &'static std::sync::Mutex<Option<UpdateInfo>> {
+    UPDATE_INFO_CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn empty_settings() -> &'static data::SettingsMap {
+    static EMPTY: std::sync::OnceLock<data::SettingsMap> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(HashMap::new)
+}
+
 pub(crate) fn load_device_image_url(url: &str) -> Option<std::sync::Arc<gpui::Image>> {
-    let key = url.to_owned();
+    // Look up by &str without cloning the (potentially ~300KB data URL) key;
+    // the owned key is only allocated on a cache miss insert.
     {
         let cache = device_image_cache().lock().unwrap();
-        if let Some(hit) = cache.get(&key) {
+        if let Some(hit) = cache.get(url) {
             return Some(hit.clone());
         }
     }
@@ -930,10 +989,11 @@ pub(crate) fn load_device_image_url(url: &str) -> Option<std::sync::Arc<gpui::Im
     let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
     let bytes = downscale_png(bytes, 120);
     let img = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes));
-    device_image_cache()
-        .lock()
-        .unwrap()
-        .insert(key, img.clone());
+    let mut cache = device_image_cache().lock().unwrap();
+    if cache.len() > 16 {
+        cache.clear();
+    }
+    cache.insert(url.to_owned(), img.clone());
     Some(img)
 }
 
@@ -1047,6 +1107,38 @@ fn screen_depth(key: &str) -> u8 {
         | "about" => 1,
         "protocol-lab" => 2,
         _ => 0,
+    }
+}
+
+/// Structural equality for poll snapshots. `capabilities` is intentionally
+/// ignored: it is static per device model and no screen renders it (a
+/// capabilities-only change always accompanies a categories change).
+fn states_equal(a: &[DeviceStateDto], b: &[DeviceStateDto]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.mac_address == y.mac_address
+                && x.name == y.name
+                && x.model == y.model
+                && x.poll_seconds == y.poll_seconds
+                && x.apply_delay_seconds == y.apply_delay_seconds
+                && x.connected == y.connected
+                && x.message == y.message
+                && arc_str_eq(&x.image, &y.image)
+                && x.color == y.color
+                && x.categories == y.categories
+                && x.profile_ids == y.profile_ids
+                && x.battery_left == y.battery_left
+                && x.battery_right == y.battery_right
+                && x.battery_combined == y.battery_combined
+                && x.battery_case == y.battery_case
+        })
+}
+
+fn arc_str_eq(a: &Option<std::sync::Arc<str>>, b: &Option<std::sync::Arc<str>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => std::sync::Arc::ptr_eq(x, y) || x == y,
+        _ => false,
     }
 }
 

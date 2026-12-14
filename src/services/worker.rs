@@ -6,7 +6,10 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     str::FromStr,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -49,6 +52,12 @@ pub struct DeviceState {
 
 #[derive(Default)]
 pub struct SharedState {
+    /// Whether the main window is on screen (set from the UI shell via
+    /// `set_window_visible`). Drives the poll cadence: visible = current
+    /// behavior (`poll_seconds` + live RFCOMM session); hidden = OS-level
+    /// connectivity checks only, once per 5 minutes, with a one-shot
+    /// RFCOMM fetch per check when the OS reports the device connected.
+    pub ui_visible: AtomicBool,
     pub devices: Mutex<HashMap<MacAddr6, DeviceState>>,
     pub scan_results: Mutex<Vec<ScanResult>>,
     pub scanning: Mutex<bool>,
@@ -461,6 +470,11 @@ fn set_device_state(state: &SharedState, mac: MacAddr6, f: impl FnOnce(&mut Devi
 const CONNECT_BACKOFF_BASE: Duration = Duration::from_secs(5);
 const CONNECT_BACKOFF_CAP: Duration = Duration::from_secs(60);
 
+/// Hidden-state poll cadence: while the window is not on screen, device
+/// connectivity is checked at OS level (cached Bluetooth device list, no
+/// signals sent to the device) once per 5 minutes.
+const HIDDEN_POLL_INTERVAL: Duration = Duration::from_secs(300);
+
 /// Doubles `current` up to `cap`, starting from `base` (clamped to `cap`)
 /// when zero.
 fn next_backoff(current: Duration, base: Duration, cap: Duration) -> Duration {
@@ -505,6 +519,77 @@ async fn wait_for_commands(
     }
 }
 
+/// Like `wait_for_commands`, but sleeps in ≤5s slices and returns early with
+/// `Commands` when window visibility flips, so a long hidden-state wait
+/// (5 minutes) reacts promptly when the user opens the window. Slices are
+/// pure local flag reads — no Bluetooth traffic.
+async fn wait_sliced(
+    state: &SharedState,
+    rx: &mut mpsc::UnboundedReceiver<DeviceCommand>,
+    pending: &mut Vec<DeviceCommand>,
+    mut dur: Duration,
+) -> WaitOutcome {
+    loop {
+        if dur.is_zero() {
+            return WaitOutcome::Elapsed;
+        }
+        let slice = dur.min(Duration::from_secs(5));
+        let was_visible = state.ui_visible.load(Ordering::SeqCst);
+        match wait_for_commands(rx, slice, pending).await {
+            WaitOutcome::Closed => return WaitOutcome::Closed,
+            WaitOutcome::Commands => return WaitOutcome::Commands,
+            WaitOutcome::Elapsed => {
+                if state.ui_visible.load(Ordering::SeqCst) != was_visible {
+                    return WaitOutcome::Commands;
+                }
+                dur -= slice;
+            }
+        }
+    }
+}
+
+/// Waits until an RFCOMM connect attempt is warranted. Connectivity is always
+/// decided at OS level (`is_device_still_connected`: cached Bluetooth device
+/// list, no signals sent to the device); only the cadence differs:
+/// visible → re-check every `poll`, hidden → every 5 minutes. Returns false
+/// if the command channel closed (task replaced).
+async fn wait_until_should_connect(
+    state: &SharedState,
+    mac: MacAddr6,
+    rx: &mut mpsc::UnboundedReceiver<DeviceCommand>,
+    pending: &mut Vec<DeviceCommand>,
+    poll: Duration,
+) -> bool {
+    loop {
+        let os_connected = is_device_still_connected(mac).await;
+        // Stale-while-revalidate: while the OS reports the device connected
+        // and we still hold a snapshot, surface it immediately (connected +
+        // last battery/settings) so reopening the window paints the device
+        // screen instantly instead of waiting seconds for the RFCOMM
+        // reconnect to republish. The snapshot refreshes as soon as the
+        // session lands. When the OS says disconnected, drop both.
+        set_device_state(state, mac, |s| {
+            if os_connected {
+                if s.snapshot.is_some() {
+                    s.connected = true;
+                }
+            } else {
+                s.connected = false;
+                s.snapshot = None;
+            }
+        });
+        if os_connected {
+            return true;
+        }
+        let visible = state.ui_visible.load(Ordering::SeqCst);
+        let dur = if visible { poll } else { HIDDEN_POLL_INTERVAL };
+        match wait_sliced(state, rx, pending, dur).await {
+            WaitOutcome::Closed => return false,
+            WaitOutcome::Commands | WaitOutcome::Elapsed => {}
+        }
+    }
+}
+
 async fn device_loop(
     session: Arc<SoundcoreSession>,
     state: Arc<SharedState>,
@@ -541,21 +626,22 @@ async fn device_loop(
     let mut pending: Vec<DeviceCommand> = Vec::new();
 
     loop {
+        // Keep any existing snapshot here — `wait_until_should_connect`
+        // clears it only when the OS reports the device disconnected, and
+        // the reconnect immediately republishes. Clearing it eagerly (the
+        // old behavior at this spot) made every window reopen sit on the
+        // searching/devices screen until the RFCOMM reconnect landed.
         set_device_state(&state, mac, |s| {
             s.connected = false;
-            s.snapshot = None;
             s.message = format!("waiting for {model}...");
         });
 
         // Connectivity is determined from the OS's connected-device list only.
         // Never send SDP/RFCOMM connect attempts just to find out whether the
-        // earbuds are there — wait until Windows reports them connected.
-        if !is_device_still_connected(mac).await {
-            backoff = Duration::ZERO;
-            match wait_for_commands(&mut rx, poll, &mut pending).await {
-                WaitOutcome::Closed => return,
-                WaitOutcome::Commands | WaitOutcome::Elapsed => continue,
-            }
+        // earbuds are there — wait until the OS reports them connected.
+        // Cadence: `poll` while visible, 5 minutes while hidden.
+        if !wait_until_should_connect(&state, mac, &mut rx, &mut pending, poll).await {
+            return;
         }
 
         tracing::debug!("attempting connection to {mac} ({model})");
@@ -564,41 +650,83 @@ async fn device_loop(
                 let device = connected.inner().clone();
                 tracing::debug!("connected to {mac} ({model})");
                 backoff = Duration::ZERO;
-                // Publish snapshot first so battery data is available when frontend detects connect
-                publish_snapshot(device.as_ref(), &state, mac);
-                set_device_state(&state, mac, |s| {
-                    s.connected = true;
-                    s.message = "connected".into();
-                });
-                if !apply_delay.is_zero() {
-                    sleep(apply_delay).await;
-                }
-                // On connect the device is the source of truth: read its current
-                // settings into the synced profile instead of pushing ours down.
-                // This never writes a packet to the device; live UI changes do.
-                let fetched = fetch_profile_from_device(device.as_ref());
-                store_fetched_profile(mac, fetched);
-                publish_snapshot(device.as_ref(), &state, mac);
-                set_device_state(&state, mac, |s| {
-                    s.message = "connected (profile read from device)".into();
-                });
+                if state.ui_visible.load(Ordering::SeqCst) {
+                    // Publish snapshot first so battery data is available when frontend detects connect
+                    publish_snapshot(device.as_ref(), &state, mac);
+                    set_device_state(&state, mac, |s| {
+                        s.connected = true;
+                        s.message = "connected".into();
+                    });
+                    if !apply_delay.is_zero() {
+                        sleep(apply_delay).await;
+                    }
+                    // On connect the device is the source of truth: read its current
+                    // settings into the synced profile instead of pushing ours down.
+                    // This never writes a packet to the device; live UI changes do.
+                    let fetched = fetch_profile_from_device(device.as_ref());
+                    store_fetched_profile(mac, fetched);
+                    publish_snapshot(device.as_ref(), &state, mac);
+                    set_device_state(&state, mac, |s| {
+                        s.message = "connected (profile read from device)".into();
+                    });
 
-                if connected_session(device.as_ref(), &mut rx, &state, mac, &mut pending).await {
-                    tracing::debug!("connected_session returned for {mac}, task replaced");
-                    return; // channel dropped -> task replaced
-                }
+                    if connected_session(device.as_ref(), &mut rx, &state, mac, &mut pending).await
+                    {
+                        tracing::debug!("connected_session returned for {mac}, task replaced");
+                        return; // channel dropped -> task replaced
+                    }
 
-                tracing::debug!("device {mac} disconnected, restarting connection loop");
-                set_device_state(&state, mac, |s| {
-                    s.connected = false;
-                    s.snapshot = None;
-                    s.message = "disconnected".into();
-                });
+                    tracing::debug!("device {mac} disconnected, restarting connection loop");
+                    set_device_state(&state, mac, |s| {
+                        s.connected = false;
+                        s.snapshot = None;
+                        s.message = "disconnected".into();
+                    });
+                } else {
+                    // Hidden one-shot fetch (the 5-minute OS-level check found
+                    // the device connected): apply anything queued, publish a
+                    // fresh snapshot (battery), then drop the RFCOMM session
+                    // instead of holding it open. The snapshot stays published
+                    // until the next fetch or the window reopening.
+                    let queued = std::mem::take(&mut pending);
+                    for cmd in queued {
+                        if !handle_device_command(device.as_ref(), cmd, &state, mac).await {
+                            break;
+                        }
+                    }
+                    publish_snapshot(device.as_ref(), &state, mac);
+                    set_device_state(&state, mac, |s| {
+                        s.connected = true;
+                        s.message = "connected".into();
+                    });
+                    tracing::debug!(
+                        "hidden fetch for {mac} done; closing RFCOMM until next 5-min check"
+                    );
+                    // The OS still reports the device connected, so the loop
+                    // top would immediately reconnect — sleep the full hidden
+                    // cadence first (sliced, so opening the window or a queued
+                    // command wakes us promptly).
+                    match wait_sliced(&state, &mut rx, &mut pending, HIDDEN_POLL_INTERVAL).await {
+                        WaitOutcome::Closed => return,
+                        WaitOutcome::Commands | WaitOutcome::Elapsed => {}
+                    }
+                }
             }
             Ok(Err(err)) => {
                 tracing::warn!("connection to {mac} failed: {err:#}");
                 backoff = next_backoff(backoff, CONNECT_BACKOFF_BASE, CONNECT_BACKOFF_CAP);
-                match wait_for_commands(&mut rx, poll.max(backoff), &mut pending).await {
+                match wait_sliced(
+                    &state,
+                    &mut rx,
+                    &mut pending,
+                    if state.ui_visible.load(Ordering::SeqCst) {
+                        poll.max(backoff)
+                    } else {
+                        HIDDEN_POLL_INTERVAL
+                    },
+                )
+                .await
+                {
                     WaitOutcome::Closed => return,
                     WaitOutcome::Commands => backoff = Duration::ZERO,
                     WaitOutcome::Elapsed => {}
@@ -607,7 +735,18 @@ async fn device_loop(
             Err(_) => {
                 tracing::debug!("connection to {mac} timed out after 10s");
                 backoff = next_backoff(backoff, CONNECT_BACKOFF_BASE, CONNECT_BACKOFF_CAP);
-                match wait_for_commands(&mut rx, poll.max(backoff), &mut pending).await {
+                match wait_sliced(
+                    &state,
+                    &mut rx,
+                    &mut pending,
+                    if state.ui_visible.load(Ordering::SeqCst) {
+                        poll.max(backoff)
+                    } else {
+                        HIDDEN_POLL_INTERVAL
+                    },
+                )
+                .await
+                {
                     WaitOutcome::Closed => return,
                     WaitOutcome::Commands => backoff = Duration::ZERO,
                     WaitOutcome::Elapsed => {}
@@ -702,6 +841,12 @@ async fn connected_session(
                 }
             }
             _ = presence_check.tick() => {
+                if !state.ui_visible.load(Ordering::SeqCst) {
+                    // Window hidden: end the RFCOMM session (≤5s after hide)
+                    // and fall back to the 5-minute OS-level cycle.
+                    tracing::debug!("window hidden: ending session for {mac}");
+                    return false;
+                }
                 if is_device_still_connected(mac).await {
                     tracing::trace!("presence check: {mac} still connected");
                     publish_snapshot(device, state, mac);
@@ -725,54 +870,81 @@ static SESSION: tokio::sync::OnceCell<bluer::Session> = tokio::sync::OnceCell::c
 /// device list.  Used both to gate outgoing connect attempts (`device_loop`)
 /// and as the in-session presence check (`connected_session`).
 #[cfg(target_os = "windows")]
-async fn is_device_still_connected(mac: MacAddr6) -> bool {
-    tokio::task::spawn_blocking(move || {
-        use windows::{
-            Devices::{
-                Bluetooth::{BluetoothConnectionStatus, BluetoothDevice},
-                Enumeration::DeviceInformation,
-            },
-            core::HSTRING,
-        };
+fn os_connected_windows_blocking(mac: MacAddr6) -> bool {
+    use windows::{
+        Devices::{
+            Bluetooth::{BluetoothConnectionStatus, BluetoothDevice},
+            Enumeration::DeviceInformation,
+        },
+        core::HSTRING,
+    };
 
-        let connected_filter =
-            match BluetoothDevice::GetDeviceSelectorFromConnectionStatus(
-                BluetoothConnectionStatus::Connected,
-            ) {
-                Ok(f) => f,
-                Err(err) => {
-                    tracing::debug!("failed to get BT device selector for {mac}: {err}");
-                    return true;
-                }
-            };
-        let mac_hex = hex::encode(mac);
-        let mac_filter = format!(
-            "System.DeviceInterface.Bluetooth.DeviceAddress:=\"{mac_hex}\"",
-        );
-        let filter: HSTRING = format!(
+    let connected_filter = match BluetoothDevice::GetDeviceSelectorFromConnectionStatus(
+        BluetoothConnectionStatus::Connected,
+    ) {
+        Ok(f) => f,
+        Err(err) => {
+            tracing::debug!("failed to get BT device selector for {mac}: {err}");
+            return true;
+        }
+    };
+    let mac_hex = hex::encode(mac);
+    let mac_filter = format!("System.DeviceInterface.Bluetooth.DeviceAddress:=\"{mac_hex}\"",);
+    let filter: HSTRING = format!(
             "{connected_filter} AND {mac_filter} AND System.Devices.Aep.IsPresent:=System.StructuredQueryType.Boolean#True"
         ).into();
-        tracing::trace!("presence AQS filter for {mac}: {filter}");
+    tracing::trace!("presence AQS filter for {mac}: {filter}");
 
-        let collection = match DeviceInformation::FindAllAsyncAqsFilter(&filter) {
-            Ok(op) => match op.join() {
-                Ok(c) => c,
-                Err(err) => {
-                    tracing::debug!("FindAllAsync join failed for {mac}: {err}");
-                    return true;
-                }
-            },
+    let collection = match DeviceInformation::FindAllAsyncAqsFilter(&filter) {
+        Ok(op) => match op.join() {
+            Ok(c) => c,
             Err(err) => {
-                tracing::debug!("FindAllAsync failed for {mac}: {err}");
+                tracing::debug!("FindAllAsync join failed for {mac}: {err}");
                 return true;
             }
+        },
+        Err(err) => {
+            tracing::debug!("FindAllAsync failed for {mac}: {err}");
+            return true;
+        }
+    };
+    let count = collection.Size().unwrap_or(0);
+    tracing::trace!("presence check for {mac}: {count} matching device(s)");
+    count > 0
+}
+
+#[cfg(target_os = "windows")]
+async fn is_device_still_connected(mac: MacAddr6) -> bool {
+    tokio::task::spawn_blocking(move || os_connected_windows_blocking(mac))
+        .await
+        .unwrap_or(true)
+}
+
+/// Synchronous OS-level connectivity probe for callers outside the worker's
+/// tokio runtime (the GPUI connection watcher). Windows runs the AQS query
+/// inline (it is already synchronous WinRT); Linux drives the bluer check on
+/// a throwaway current-thread runtime. Fail-open (`true`) when the state
+/// cannot be determined, matching `is_device_still_connected`.
+pub(crate) fn os_connected_blocking(mac: MacAddr6) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        return os_connected_windows_blocking(mac);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt.block_on(is_device_still_connected(mac)),
+            Err(_) => true,
         };
-        let count = collection.Size().unwrap_or(0);
-        tracing::trace!("presence check for {mac}: {count} matching device(s)");
-        count > 0
-    })
-    .await
-    .unwrap_or(true)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        let _ = mac;
+        true
+    }
 }
 
 /// Linux: BlueZ connection state via bluer (D-Bus property reads, no RFCOMM

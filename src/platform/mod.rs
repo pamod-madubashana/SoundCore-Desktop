@@ -5,7 +5,7 @@ pub mod shell;
 #[cfg(target_os = "linux")]
 pub mod session;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub mod single_instance;
 
 #[cfg(target_os = "linux")]
