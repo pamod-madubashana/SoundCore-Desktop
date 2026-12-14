@@ -1,6 +1,7 @@
 /target
 **/target/
 .cotrex/
+.tg/
 .playwright-mcp/
 
 # Local run artifacts
