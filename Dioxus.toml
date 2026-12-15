@@ -1,5 +1,0 @@
-# Used by `dx serve --hot-patch --features hot-reload` (GPUI live hot-reload).
-# The `hot-reload` feature is opt-in (see Cargo.toml [features]) so shipped
-# release binaries don't link subsecond. Normal cargo builds ignore this file.
-[bundle]
-icon = ["assets/icons/icon.ico"]

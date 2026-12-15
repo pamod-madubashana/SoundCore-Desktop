@@ -42,35 +42,176 @@ fn main() {
     fs::write(&dest, code).expect("failed to write embedded_devices.rs");
     println!("cargo:rerun-if-changed=assets/devices");
 
-    // dx hot-patch apply + full GPUI redraw needs a larger main stack in dev
-    // builds. Release keeps an 8 MiB main stack: the 64 MiB dev reserve only
-    // inflates virtual/commit footprint without helping the shipped app.
+    // Bake the window background PNG now (see bake_background below) so the
+    // first paint only decodes static bytes instead of running the
+    // 800x1120 gradient/glow/sheen/mask loops + PNG encode on the UI thread.
+    bake_background(&out_dir);
+
+    // 8 MiB main stack for all Windows builds. The old 64 MiB reserve was
+    // only needed by the removed dx hot-patch flow and inflated commit/WS.
     #[cfg(windows)]
-    if std::env::var("PROFILE").is_ok_and(|p| p == "release") {
-        println!("cargo:rustc-link-arg=/STACK:8388608");
-    } else {
-        println!("cargo:rustc-link-arg=/STACK:67108864");
-    }
+    println!("cargo:rustc-link-arg=/STACK:8388608");
 
     // Windows exe/window icon: PE resource ID 1 (gpui `load_icon` reads this).
-    // Under `dx serve` the CLI injects its own winres .lib; linking both emits
-    // duplicate RT_ICON entries and fails rust-lld, so yield to dx there
-    // (Dioxus.toml [bundle] icon keeps our icon in dx builds).
     #[cfg(windows)]
     {
-        println!("cargo:rerun-if-env-changed=DX_RUSTC");
-        if std::env::var_os("DX_RUSTC").is_none() {
-            let icons_dir = Path::new(&manifest_dir).join("assets/icons");
-            let rc = icons_dir.join("app.rc");
-            if rc.is_file() {
-                println!("cargo:rerun-if-changed={}", rc.display());
-                println!(
-                    "cargo:rerun-if-changed={}",
-                    icons_dir.join("icon.ico").display()
-                );
-                let _ =
-                    embed_resource::compile(&rc, embed_resource::ParamsIncludeDirs([icons_dir]));
+        let icons_dir = Path::new(&manifest_dir).join("assets/icons");
+        let rc = icons_dir.join("app.rc");
+        if rc.is_file() {
+            println!("cargo:rerun-if-changed={}", rc.display());
+            println!(
+                "cargo:rerun-if-changed={}",
+                icons_dir.join("icon.ico").display()
+            );
+            let _ = embed_resource::compile(&rc, embed_resource::ParamsIncludeDirs([icons_dir]));
+        }
+    }
+}
+
+/// Bake the window background PNG into OUT_DIR/background.png. Render
+/// parameters must match the old runtime renderer in src/ui/background.rs:
+/// 400x560 logical @ scale 2, corner radius 28 (shell::CORNER_RADIUS).
+fn bake_background(out_dir: &str) {
+    const W: usize = 400;
+    const H: usize = 560;
+    const SS: usize = 2;
+    const CORNER_RADIUS: f32 = 28.0;
+
+    fn lerp3(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
+        let t = t.clamp(0.0, 1.0);
+        (
+            (a.0 as f32 + (b.0 as f32 - a.0 as f32) * t) as u8,
+            (a.1 as f32 + (b.1 as f32 - a.1 as f32) * t) as u8,
+            (a.2 as f32 + (b.2 as f32 - a.2 as f32) * t) as u8,
+        )
+    }
+
+    fn add_glow(
+        buf: &mut [u8],
+        w: usize,
+        h: usize,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        color: (u8, u8, u8),
+        peak: f32,
+    ) {
+        let px_c = cx * w as f32;
+        let py_c = cy * h as f32;
+        let pr = radius * (w as f32 + h as f32) * 0.5;
+        let x0 = ((px_c - pr).max(0.0)) as usize;
+        let x1 = ((px_c + pr).min(w as f32 - 1.0)) as usize;
+        let y0 = ((py_c - pr).max(0.0)) as usize;
+        let y1 = ((py_c + pr).min(h as f32 - 1.0)) as usize;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let dx = x as f32 - px_c;
+                let dy = y as f32 - py_c;
+                let d = (dx * dx + dy * dy).sqrt() / pr;
+                if d >= 1.0 {
+                    continue;
+                }
+                let fall = (1.0 - d) * (1.0 - d);
+                let a = fall * peak;
+                let i = (y * w + x) * 4;
+                let (cr, cg, cb) = color;
+                for c in 0..3 {
+                    let base = buf[i + c] as f32 / 255.0;
+                    let gl = comps_color(c, cr, cg, cb) as f32 / 255.0;
+                    let out = 1.0 - (1.0 - base) * (1.0 - gl * a);
+                    buf[i + c] = (out * 255.0) as u8;
+                }
             }
         }
     }
+
+    fn comps_color(c: usize, cr: u8, cg: u8, cb: u8) -> u8 {
+        match c {
+            0 => cr,
+            1 => cg,
+            _ => cb,
+        }
+    }
+
+    fn add_sheen(buf: &mut [u8], w: usize, h: usize) {
+        for y in 0..h {
+            let t = y as f32 / h as f32;
+            let a = 0.10 + (0.04 - 0.10) * t;
+            for x in 0..w {
+                let i = (y * w + x) * 4;
+                for c in 0..3 {
+                    let base = buf[i + c] as f32;
+                    buf[i + c] = (base + (255.0 - base) * a) as u8;
+                }
+            }
+        }
+    }
+
+    fn round_rect_sdf(x: usize, y: usize, r: f32, hw: f32, hh: f32) -> f32 {
+        let dx = x as f32 + 0.5 - hw;
+        let dy = y as f32 + 0.5 - hh;
+        let qx = dx.abs() - hw + r;
+        let qy = dy.abs() - hh + r;
+        let ax = qx.max(0.0);
+        let ay = qy.max(0.0);
+        (ax * ax + ay * ay).sqrt() + qx.max(qy).min(0.0) - r
+    }
+
+    fn mask_rounded_rect(buf: &mut [u8], w: usize, h: usize) {
+        let r = CORNER_RADIUS * SS as f32;
+        let hw = w as f32 * 0.5;
+        let hh = h as f32 * 0.5;
+        let aa = SS as f32;
+        for y in 0..h {
+            for x in 0..w {
+                let sdf = round_rect_sdf(x, y, r, hw, hh);
+                let i = (y * w + x) * 4;
+                if sdf >= 0.0 {
+                    buf[i + 3] = 0;
+                } else if sdf > -aa {
+                    let cover = (-sdf / aa).clamp(0.0, 1.0);
+                    buf[i + 3] = (buf[i + 3] as f32 * cover) as u8;
+                }
+            }
+        }
+    }
+
+    let w = W * SS;
+    let h = H * SS;
+    let mut buf = vec![0u8; w * h * 4];
+    let c0 = (0x0bu8, 0x0fu8, 0x1au8);
+    let c1 = (0x14u8, 0x1au8, 0x2eu8);
+    let c2 = (0x1bu8, 0x10u8, 0x33u8);
+    for y in 0..h {
+        for x in 0..w {
+            let t = (x as f32 / w as f32 + y as f32 / h as f32) * 0.5;
+            let (r, g, b) = if t < 0.55 {
+                let u = t / 0.55;
+                lerp3(c0, c1, u)
+            } else {
+                let u = (t - 0.55) / 0.45;
+                lerp3(c1, c2, u)
+            };
+            let i = (y * w + x) * 4;
+            buf[i] = r;
+            buf[i + 1] = g;
+            buf[i + 2] = b;
+            buf[i + 3] = 255u8;
+        }
+    }
+    add_glow(&mut buf, w, h, 0.175, 0.875, 0.60, (0xff, 0x7a, 0x45), 0.33);
+    add_glow(&mut buf, w, h, 0.875, 0.075, 0.60, (0x5b, 0x8c, 0xff), 0.35);
+    add_sheen(&mut buf, w, h);
+    mask_rounded_rect(&mut buf, w, h);
+
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, w as u32, h as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("png header");
+        writer.write_image_data(&buf).expect("png data");
+    }
+    let dest = Path::new(out_dir).join("background.png");
+    fs::write(&dest, &out).expect("failed to write background.png");
 }

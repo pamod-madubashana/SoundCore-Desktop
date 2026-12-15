@@ -10,14 +10,6 @@ build = "build.rs"
 name = "soundcore-desktop"
 path = "src/main.rs"
 
-[features]
-# GPUI live hot-patching (`dx serve --hot-patch --features hot-reload`).
-# Off by default: the feature links subsecond + a websocket client into the
-# binary and instruments every GPUI function with redirect thunks, which
-# measurably inflates resident pages in the shipped tray app (see
-# `test/SoundCore-Desktop.DMP` analysis). Opt in only for dev hot-patching.
-hot-reload = ["gpui/hot-reload"]
-
 [dependencies]
 # `wayland` is gpui's own feature gate for `WindowKind::LayerShell`; it is on by
 # default, but listing it here keeps that guarantee explicit (the Wayland
@@ -63,6 +55,7 @@ windows = { version = "0.62", features = [
     "Devices_Bluetooth",
     "Devices_Radios",
     "Foundation",
+    "Win32_System_ProcessStatus",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_Foundation",
@@ -80,6 +73,10 @@ bluer = { version = "0.17", features = ["bluetoothd"] }
 wayland-client = "0.31"
 
 [build-dependencies]
+# build.rs bakes the window background PNG (src/ui/background.rs) at build
+# time so first paint never spends ~100 ms of gradient/glow math + PNG
+# encoding on the UI thread.
+png = "0.18"
 # Windows-only (build.rs embeds the exe icon under cfg(windows)); listing it
 # unconditionally trips cargo's unused-dependency lint on Linux builds.
 [target.'cfg(windows)'.build-dependencies]
