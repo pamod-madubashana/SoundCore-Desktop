@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Cursor;
 use std::path::Path;
 
 fn main() {
@@ -24,14 +25,25 @@ fn main() {
 
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
+    let thumb_dir = Path::new(&out_dir).join("device_thumbs");
+    fs::create_dir_all(&thumb_dir).expect("failed to create device thumbnail dir");
+    let embedded: Vec<(String, String)> = entries
+        .iter()
+        .map(|(filename, abs_path)| {
+            let dest = thumb_dir.join(filename);
+            let path = bake_device_thumbnail(abs_path, &dest);
+            (filename.clone(), path)
+        })
+        .collect();
+
     let mut code = String::from(
         "/// Auto-generated embedded device images. DO NOT EDIT.\n\
-         /// Returns raw PNG bytes for the given filename, or None.\n\
+         /// Returns pre-scaled 120x120 PNG bytes for the given filename, or None.\n\
          pub fn get_embedded_image(filename: &str) -> Option<&'static [u8]> {\n\
          match filename {\n",
     );
 
-    for (filename, abs_path) in &entries {
+    for (filename, abs_path) in &embedded {
         code.push_str(&format!(
             "    \"{filename}\" => Some(include_bytes!(\"{abs_path}\")),\n"
         ));
@@ -44,7 +56,7 @@ fn main() {
 
     // Bake the window background PNG now (see bake_background below) so the
     // first paint only decodes static bytes instead of running the
-    // 800x1120 gradient/glow/sheen/mask loops + PNG encode on the UI thread.
+    // gradient/glow/sheen/mask loops + PNG encode on the UI thread.
     bake_background(&out_dir);
 
     // 8 MiB main stack for all Windows builds. The old 64 MiB reserve was
@@ -68,13 +80,40 @@ fn main() {
     }
 }
 
+fn bake_device_thumbnail(src: &str, dest: &Path) -> String {
+    if let Ok(bytes) = fs::read(src) {
+        if let Ok(img) = image::load_from_memory(&bytes) {
+            let thumb = img.resize(120, 120, image::imageops::FilterType::Lanczos3);
+            let mut out = Vec::new();
+            if thumb
+                .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+                .is_ok()
+                && fs::write(dest, &out).is_ok()
+            {
+                return dest
+                    .canonicalize()
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+            }
+        }
+    }
+
+    let _ = fs::copy(src, dest);
+    dest.canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 /// Bake the window background PNG into OUT_DIR/background.png. Render
 /// parameters must match the old runtime renderer in src/ui/background.rs:
-/// 400x560 logical @ scale 2, corner radius 28 (shell::CORNER_RADIUS).
+/// 400x560 logical @ scale 1.8 (720x1008, fits a 1024x1024 atlas tile),
+/// corner radius 28 (shell::CORNER_RADIUS).
 fn bake_background(out_dir: &str) {
     const W: usize = 400;
     const H: usize = 560;
-    const SS: usize = 2;
+    const SCALE: f32 = 1.8;
     const CORNER_RADIUS: f32 = 28.0;
 
     fn lerp3(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
@@ -158,10 +197,10 @@ fn bake_background(out_dir: &str) {
     }
 
     fn mask_rounded_rect(buf: &mut [u8], w: usize, h: usize) {
-        let r = CORNER_RADIUS * SS as f32;
+        let r = CORNER_RADIUS * SCALE;
         let hw = w as f32 * 0.5;
         let hh = h as f32 * 0.5;
-        let aa = SS as f32;
+        let aa = SCALE;
         for y in 0..h {
             for x in 0..w {
                 let sdf = round_rect_sdf(x, y, r, hw, hh);
@@ -176,8 +215,8 @@ fn bake_background(out_dir: &str) {
         }
     }
 
-    let w = W * SS;
-    let h = H * SS;
+    let w = (W as f32 * SCALE) as usize;
+    let h = (H as f32 * SCALE) as usize;
     let mut buf = vec![0u8; w * h * 4];
     let c0 = (0x0bu8, 0x0fu8, 0x1au8);
     let c1 = (0x14u8, 0x1au8, 0x2eu8);

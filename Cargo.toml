@@ -77,6 +77,9 @@ wayland-client = "0.31"
 # time so first paint never spends ~100 ms of gradient/glow math + PNG
 # encoding on the UI thread.
 png = "0.18"
+# build.rs pre-scales bundled device images to the 120x120 size the UI renders
+# at, so first open never decodes/resizes 600-900px PNGs on the UI thread.
+image = { version = "0.25", default-features = false, features = ["png"] }
 # Windows-only (build.rs embeds the exe icon under cfg(windows)); listing it
 # unconditionally trips cargo's unused-dependency lint on Linux builds.
 [target.'cfg(windows)'.build-dependencies]
