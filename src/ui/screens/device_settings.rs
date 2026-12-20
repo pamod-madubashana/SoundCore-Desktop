@@ -181,7 +181,13 @@ fn setting_row(
         .unwrap_or_default();
     match ty {
         "toggle" => {
-            let on = value.get("value").and_then(Value::as_bool).unwrap_or(false);
+            // dualConnectionsDevices renders its own dedicated switch for the
+            // same underlying `dualConnections` setting — skip the generic row.
+            if id == "dualConnections" && s.contains_key("dualConnectionsDevices") {
+                return None;
+            }
+            let polled = value.get("value").and_then(Value::as_bool).unwrap_or(false);
+            let on = root.effective_toggle(id, polled);
             Some(toggle_row(view, mac, id, &label, on).into_any_element())
         }
         "i32Range" => Some(range_row(view, mac, id, &label, value).into_any_element()),
@@ -292,14 +298,34 @@ fn pill(
         .child(label)
 }
 
-fn toggle_row(view: &Entity<RootView>, mac: &str, id: &str, label: &str, on: bool) -> gpui::Div {
-    pills_row(
+fn toggle_row(
+    view: &Entity<RootView>,
+    mac: &str,
+    id: &str,
+    label: &str,
+    on: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let view = view.clone();
+    let mac = mac.to_string();
+    let sid = id.to_string();
+    row_shell(
         label,
-        vec![
-            pill(view, mac, id, "on", "On".into(), "true".into(), on),
-            pill(view, mac, id, "off", "Off".into(), "false".into(), !on),
-        ],
+        toggle_switch(on, SharedString::from(format!("ds-toggle-{id}"))),
     )
+    .id(SharedString::from(format!("ds-row-{id}")))
+    .cursor_pointer()
+    .hover(|style| style.bg(theme::hover_subtle()))
+    .on_click(move |_, _window, cx| {
+        let view = view.clone();
+        let mac = mac.clone();
+        let sid = sid.clone();
+        view.update(cx, move |root, cx| {
+            let next = !root.effective_toggle(&sid, on);
+            root.begin_toggle_override(sid.clone(), next);
+            root.send_setting(&mac, &sid, if next { "true" } else { "false" });
+            cx.notify();
+        });
+    })
 }
 
 fn range_meta(value: &Value) -> (i32, i32, i32) {
