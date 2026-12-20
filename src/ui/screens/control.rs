@@ -23,6 +23,7 @@ pub fn render(
     let view = cx.entity();
     let s = root.cached_settings(&d.mac_address);
     let d = d;
+    let has_button_configs = s.iter().any(|(id, _)| data::is_button_config(id));
     let eq = root.eq_presets.clone();
     let current_effect = data::sound_effect_label(&s, &eq);
     let name = data::display_device_name(d);
@@ -131,68 +132,70 @@ pub fn render(
                         )
                     },
                 )
-                .child(
-                    div()
-                        .id("control-settings-row")
-                        .w_full()
-                        .rounded_2xl()
-                        .bg(theme::surface())
-                        .border_1()
-                        .border_color(theme::border_subtle())
-                        .px_3()
-                        .py(px(10.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .hover(|st| st.bg(theme::hover_subtle()))
-                        .cursor_pointer()
-                        .on_click({
-                            let view = view.clone();
-                            move |_, _, cx| {
-                                view.update(cx, |root, cx| {
-                                    root.show_control_settings = true;
-                                    root.show_device_settings = false;
-                                    root.show_sound_effects = false;
-                                    cx.notify();
-                                });
-                            }
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(10.))
-                                .child(
-                                    div()
-                                        .size(px(32.))
-                                        .rounded_xl()
-                                        .bg(theme::brand_10())
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(controls_icon(16., theme::brand())),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .child(
-                                            div()
-                                                .text_size(px(14.))
-                                                .font_weight(gpui::FontWeight::BOLD)
-                                                .text_color(theme::foreground())
-                                                .child("Control Settings"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .text_color(theme::muted())
-                                                .child("Button actions and gestures"),
-                                        ),
-                                ),
-                        )
-                        .child(chevron_right(16., theme::muted())),
-                )
+                .when(has_button_configs, |el| {
+                    el.child(
+                        div()
+                            .id("control-settings-row")
+                            .w_full()
+                            .rounded_2xl()
+                            .bg(theme::surface())
+                            .border_1()
+                            .border_color(theme::border_subtle())
+                            .px_3()
+                            .py(px(10.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .hover(|st| st.bg(theme::hover_subtle()))
+                            .cursor_pointer()
+                            .on_click({
+                                let view = view.clone();
+                                move |_, _, cx| {
+                                    view.update(cx, |root, cx| {
+                                        root.show_control_settings = true;
+                                        root.show_device_settings = false;
+                                        root.show_sound_effects = false;
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .child(
+                                        div()
+                                            .size(px(32.))
+                                            .rounded_xl()
+                                            .bg(theme::brand_10())
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(controls_icon(16., theme::brand())),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.))
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .text_color(theme::foreground())
+                                                    .child("Control Settings"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.))
+                                                    .text_color(theme::muted())
+                                                    .child("Button actions and gestures"),
+                                            ),
+                                    ),
+                            )
+                            .child(chevron_right(16., theme::muted())),
+                    )
+                })
                 .child(
                     div()
                         .id("other-settings-row")
