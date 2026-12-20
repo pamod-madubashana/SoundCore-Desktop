@@ -27,6 +27,9 @@ pub struct Config {
     /// Windows toast notifications on device connect/disconnect.
     #[serde(default = "default_true")]
     pub notify_connect: bool,
+    /// Seasonal effects (falling snow in December), opt-out.
+    #[serde(default = "default_true")]
+    pub seasonal_effects: bool,
 }
 
 impl Default for Config {
@@ -37,6 +40,7 @@ impl Default for Config {
             update_restart: false,
             eq_presets: Vec::new(),
             notify_connect: true,
+            seasonal_effects: true,
         }
     }
 }
@@ -252,6 +256,34 @@ mod tests {
         .expect("config without last_connected should parse");
         assert_eq!(cfg.devices.len(), 1);
         assert_eq!(cfg.devices[0].last_connected, None);
+    }
+
+    #[test]
+    fn seasonal_effects_defaults_on_and_roundtrips() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [[devices]]
+            mac_address = "34:09:C9:B9:EC:30"
+            model = "SoundcoreA3959"
+            "#,
+        )
+        .expect("config without seasonal_effects should parse");
+        assert!(
+            cfg.seasonal_effects,
+            "the seasonal effect is opt-out, so old configs load it as on"
+        );
+        assert!(Config::default().seasonal_effects);
+
+        let cfg = Config {
+            seasonal_effects: false,
+            ..Config::default()
+        };
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert!(
+            !back.seasonal_effects,
+            "the flag must survive a save/load round trip"
+        );
     }
 
     #[test]

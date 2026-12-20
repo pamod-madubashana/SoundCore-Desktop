@@ -27,6 +27,9 @@ pub fn render(
             cfg.notify_connect,
             |c, v| c.notify_connect = v,
         ),
+        toggle_row(&view, "Seasonal effects", cfg.seasonal_effects, |c, v| {
+            c.seasonal_effects = v
+        }),
     ];
     let config_path = crate::config::resolve_path(None).display().to_string();
     let system = vec![

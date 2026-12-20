@@ -45,6 +45,7 @@ SoundCore-Desktop keeps Soundcore device settings at hand on desktop without the
 - System tray on Windows and Linux (Wayland and X11)
 - Optional start-at-login (autostart)
 - Windows toast notifications on connect/disconnect (configurable)
+- Seasonal effects: falling snow in December (Settings → Seasonal effects)
 - Single-instance: a second launch focuses the existing window
 - In-app update check/download/install from GitHub releases
 
