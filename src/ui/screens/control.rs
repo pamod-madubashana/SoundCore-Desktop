@@ -9,7 +9,7 @@ use gpui::{
 use super::common::{
     chevron_right, controls_icon, download_icon, gear_icon, info_icon, sliders_icon,
 };
-use crate::ui::animation::{morphing_pill, segment_text, toggle_switch};
+use crate::ui::animation::{morphing_pill, segment_text};
 use crate::ui::{RootView, data, theme};
 
 const SOUND_MODE_SPRING: SpringConfig = SpringConfig::new(280.0, 28.0, 1.0);
@@ -247,25 +247,6 @@ pub fn render(
                                 ),
                         )
                         .child(chevron_right(16., theme::muted())),
-                )
-                .child(
-                    div()
-                        .id("quick-toggles")
-                        .flex_1()
-                        .min_h_0()
-                        .rounded(px(crate::platform::shell::CORNER_RADIUS))
-                        .bg(theme::surface())
-                        .border_1()
-                        .border_color(theme::border_subtle())
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .id("quick-toggles-scroll")
-                                .h_full()
-                                .overflow_y_scroll()
-                                .restrict_scroll_to_axis()
-                                .child(quick_toggles(&view, &s, d, root)),
-                        ),
                 ),
         )
 }
@@ -1060,73 +1041,5 @@ fn sub_row(
                 on,
                 seg_key,
             )
-        }))
-}
-
-fn quick_toggles(
-    view: &Entity<RootView>,
-    s: &data::SettingsMap,
-    d: &crate::DeviceStateDto,
-    root: &RootView,
-) -> impl IntoElement {
-    let toggles = data::quick_toggles(s);
-    if toggles.is_empty() {
-        return div();
-    }
-    let mac = d.mac_address.clone();
-    div()
-        .flex_1()
-        .flex()
-        .flex_col()
-        .children(toggles.into_iter().enumerate().map(|(i, (id, polled))| {
-            let on = root.effective_toggle(&id, polled);
-            let view = view.clone();
-            let mac = mac.clone();
-            let id2 = id.clone();
-            div()
-                .id(gpui::SharedString::from(format!("toggle-{id}")))
-                .relative()
-                .w_full()
-                .flex_1()
-                .min_h(px(34.))
-                .flex()
-                .items_center()
-                .gap_3()
-                .px_3()
-                .py(px(9.))
-                .hover(|st| st.bg(theme::hover_subtle()))
-                .when(i > 0, |el| {
-                    el.child(
-                        div()
-                            .absolute()
-                            .left(px(12.))
-                            .right(px(12.))
-                            .top(px(0.))
-                            .h(px(1.))
-                            .bg(theme::border_subtle()),
-                    )
-                })
-                .cursor_pointer()
-                .on_click(move |_, _window, cx| {
-                    let view = view.clone();
-                    let mac = mac.clone();
-                    let id = id2.clone();
-                    view.update(cx, |root, cx| {
-                        let next = !root.effective_toggle(&id, polled);
-                        root.begin_toggle_override(id.clone(), next);
-                        root.send_setting(&mac, &id, if next { "true" } else { "false" });
-                        cx.notify();
-                    });
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(13.))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme::foreground())
-                        .child(data::pretty_setting_id(&id)),
-                )
-                .child(toggle_switch(on, format!("quick-{id}")))
         }))
 }

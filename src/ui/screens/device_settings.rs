@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use crate::ui::scale::px;
 use gpui::{
     AnimationExt as _, Context, Entity, IntoElement, ParentElement, SharedString, SpringAnimation,
@@ -45,10 +43,6 @@ pub fn render(
     let settings = root.cached_settings(&d.mac_address);
     let s: &data::SettingsMap = &settings;
     let mac = d.mac_address.clone();
-    let quick: HashSet<String> = data::quick_toggles(s)
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
 
     let mut groups: Vec<gpui::Div> = Vec::new();
     for category in &d.categories {
@@ -58,7 +52,7 @@ pub fn render(
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         for setting in &category.settings {
             let open = root.device_dropdown.as_deref() == Some(setting.id.as_str());
-            if let Some(row) = setting_row(&view, &mac, &setting.id, s, &quick, root, open) {
+            if let Some(row) = setting_row(&view, &mac, &setting.id, s, root, open) {
                 rows.push(row);
             }
         }
@@ -164,7 +158,6 @@ fn setting_row(
     mac: &str,
     id: &str,
     s: &data::SettingsMap,
-    quick: &HashSet<String>,
     root: &RootView,
     open: bool,
 ) -> Option<gpui::AnyElement> {
@@ -188,9 +181,6 @@ fn setting_row(
         .unwrap_or_default();
     match ty {
         "toggle" => {
-            if quick.contains(id) {
-                return None;
-            }
             let on = value.get("value").and_then(Value::as_bool).unwrap_or(false);
             Some(toggle_row(view, mac, id, &label, on).into_any_element())
         }
