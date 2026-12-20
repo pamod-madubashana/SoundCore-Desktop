@@ -13,6 +13,7 @@ pub mod snow;
 pub mod theme;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use self::scale::px;
@@ -231,46 +232,48 @@ impl RootView {
         // One-shot update check per process (blocks; run off-main). The
         // window is recreated on every show, so without this guard every
         // open would spawn a fresh thread and re-run the network check.
+        //
+        // The network round-trip runs on a dedicated thread via
+        // `start_update_check`; waiting for its outcome uses a background
+        // timer so the GPUI main thread is never blocked — the previous
+        // `std::thread::join()` froze the first window open for the full
+        // GitHub API latency (~3-4s).
         let update_task: Task<()> = cx.spawn(async move |this, cx| {
-            if UPDATE_CHECKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                if let Some(info) = update_info_cache().lock().unwrap().clone() {
-                    this.update(&mut *cx, |view, cx| {
-                        view.update_info = Some(info);
-                        cx.notify();
-                    })
-                    .ok();
+            start_update_check();
+            let deadline = std::time::Instant::now() + Duration::from_secs(45);
+            let outcome = loop {
+                if let Some(res) = update_outcome().lock().unwrap().clone() {
+                    break Some(res);
                 }
-            } else {
-                let info = std::thread::spawn(|| match crate::check_update(state()) {
-                    Ok(info) => Some(Ok(info)),
-                    Err(e) => {
-                        if e.contains("up to date") || e.contains("No update available") {
-                            None
-                        } else {
-                            Some(Err(e))
-                        }
-                    }
-                })
-                .join()
-                .unwrap_or(None);
-                match info {
-                    Some(Ok(info)) => {
-                        *update_info_cache().lock().unwrap() = Some(info.clone());
-                        this.update(&mut *cx, |view, cx| {
+                if std::time::Instant::now() >= deadline {
+                    break None;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+            };
+            match outcome {
+                Some(Ok(Some(info))) => {
+                    let _ = this
+                        .update(&mut *cx, |view, cx| {
                             view.update_info = Some(info);
                             cx.notify();
                         })
                         .ok();
-                    }
-                    Some(Err(e)) => {
-                        this.update(&mut *cx, |view, cx| {
-                            view.update_error = Some(e);
-                            cx.notify();
-                        })
-                        .ok();
-                    }
-                    None => {}
                 }
+                Some(Err(e)) => {
+                    // Show the error once — later opens read the cached info
+                    // instead, matching the previous UPDATE_CHECKED behaviour.
+                    if !UPDATE_ERROR_TAKEN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        let _ = this
+                            .update(&mut *cx, |view, cx| {
+                                view.update_error = Some(e);
+                                cx.notify();
+                            })
+                            .ok();
+                    }
+                }
+                Some(Ok(None)) | None => {}
             }
             // Progress is polled lightly while an update may be in flight.
             // Skip the main-thread hop entirely while progress is unchanged.
@@ -967,12 +970,38 @@ impl RootView {
     }
 }
 
-static UPDATE_CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static UPDATE_INFO_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<UpdateInfo>>> =
-    std::sync::OnceLock::new();
+static UPDATE_OUTCOME: std::sync::OnceLock<
+    std::sync::Mutex<Option<Result<Option<UpdateInfo>, String>>>,
+> = std::sync::OnceLock::new();
 
-fn update_info_cache() -> &'static std::sync::Mutex<Option<UpdateInfo>> {
-    UPDATE_INFO_CACHE.get_or_init(|| std::sync::Mutex::new(None))
+static UPDATE_ERROR_TAKEN: AtomicBool = AtomicBool::new(false);
+
+fn update_outcome() -> &'static std::sync::Mutex<Option<Result<Option<UpdateInfo>, String>>> {
+    UPDATE_OUTCOME.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// One-shot GitHub update check per process. The blocking HTTP round-trip runs
+/// on a dedicated thread; `RootView` reads the outcome without ever blocking
+/// the GPUI main thread. Safe to call from any view (idempotent).
+pub(crate) fn start_update_check() {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("update-check".into())
+        .spawn(move || {
+            let started = std::time::Instant::now();
+            let outcome = match crate::check_update(state()) {
+                Ok(info) => Some(Ok(Some(info))),
+                Err(e) if e.contains("up to date") || e.contains("No update available") => {
+                    Some(Ok(None))
+                }
+                Err(e) => Some(Err(e)),
+            };
+            tracing::info!("update check finished in {:?}", started.elapsed());
+            *update_outcome().lock().unwrap() = outcome;
+        });
 }
 
 fn empty_settings() -> &'static data::SettingsMap {
