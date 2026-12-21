@@ -104,7 +104,7 @@ pub fn render(
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .child(sliders_icon(16., theme::brand())),
+                                                .child(sliders_icon(18., theme::foreground())),
                                         )
                                         .child(
                                             div()
@@ -172,7 +172,7 @@ pub fn render(
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .child(controls_icon(16., theme::brand())),
+                                            .child(controls_icon(18., theme::foreground())),
                                     )
                                     .child(
                                         div()
@@ -234,7 +234,7 @@ pub fn render(
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .child(info_icon(16., theme::brand())),
+                                        .child(info_icon(18., theme::foreground())),
                                 )
                                 .child(
                                     div().flex().flex_col().child(
@@ -266,32 +266,18 @@ fn header(
 
     let art = if let Some(img) = image {
         div()
-            .relative()
-            .w(px(66.))
-            .h(px(58.))
-            .flex_shrink_0()
-            .rounded_2xl()
-            .overflow_hidden()
+            .size(px(128.))
             .flex()
             .items_center()
             .justify_center()
-            .text_color(theme::brand())
             .child(
                 gpui::img(img)
                     .size_full()
-                    .object_fit(gpui::ObjectFit::Cover),
+                    .object_fit(gpui::ObjectFit::Contain),
             )
     } else {
         div()
-            .relative()
-            .w(px(66.))
-            .h(px(58.))
-            .flex_shrink_0()
-            .rounded_2xl()
-            .bg(theme::surface_elevated())
-            .border_1()
-            .border_color(theme::border_subtle())
-            .overflow_hidden()
+            .size(px(128.))
             .flex()
             .items_center()
             .justify_center()
@@ -299,168 +285,167 @@ fn header(
             .child(super::devices::device_art_placeholder(name, theme::brand()))
     };
 
-    let view_for_info = view.clone();
-    let art = art
-        .id("device-image-button")
-        .cursor_pointer()
-        .hover(|st| st.opacity(0.85))
-        .on_click(move |_, _, cx| {
-            view_for_info.update(cx, |root, cx| {
-                root.show_device_info = true;
-                root.show_sound_effects = false;
-                root.show_device_settings = false;
-                root.show_control_settings = false;
-                root.button_dropdown = None;
-                cx.notify();
-            });
-        });
-
     let show_update_badge = update_info.is_some() && update_progress.is_none();
     let latest = update_info
         .map(|u| u.latest_version.clone())
         .unwrap_or_default();
 
     div()
+        .relative()
         .px_3()
-        .pt_3()
-        .pb(px(10.))
+        .pt_2()
+        .pb_3()
         .flex()
-        .items_start()
-        .gap_3()
+        .flex_col()
+        .items_center()
         .border_b_1()
         .border_color(theme::border_medium())
-        .child(art)
-        .child({
-            // Close lives on the name row so the battery row gets full column
-            // width (target: L | R | Case on one line under the name).
-            let view_for_close = view.clone();
+        .child(
             div()
-                .min_w_0()
-                .flex_1()
+                .absolute()
+                .top(px(8.))
+                .right(px(12.))
                 .flex()
-                .flex_col()
-                .child(
+                .items_center()
+                .gap(px(6.))
+                .when(show_update_badge, |el| {
+                    let view = view.clone();
+                    el.child(
+                        div()
+                            .id("update-badge")
+                            .p_1()
+                            .rounded_md()
+                            .text_color(theme::brand())
+                            .hover(|st| st.bg(theme::hover_medium()))
+                            .cursor_pointer()
+                            .on_click(move |_, _window, cx| {
+                                let _ = &latest;
+                                view.update(cx, |root, cx| {
+                                    root.start_update(cx);
+                                });
+                            })
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(download_icon(16., theme::brand()))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .right(px(-2.))
+                                            .top(px(-2.))
+                                            .size(px(6.))
+                                            .rounded_full()
+                                            .bg(theme::brand()),
+                                    ),
+                            ),
+                    )
+                })
+                .child({
+                    let view = view.clone();
                     div()
+                        .id("header-about")
+                        .size(px(30.))
+                        .rounded_full()
+                        .bg(theme::hover_subtle())
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_size(px(18.))
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(theme::foreground())
-                                        .text_ellipsis()
-                                        .whitespace_nowrap()
-                                        .child(name.to_string()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .flex_shrink_0()
-                                .when(show_update_badge, |el| {
-                                    let view = view.clone();
-                                    el.child(
-                                        div()
-                                            .id("update-badge")
-                                            .p_1()
-                                            .rounded_md()
-                                            .text_color(theme::brand())
-                                            .hover(|st| st.bg(theme::hover_medium()))
-                                            .cursor_pointer()
-                                            .on_click(move |_, _window, cx| {
-                                                let _ = &latest;
-                                                view.update(cx, |root, cx| {
-                                                    root.start_update(cx);
-                                                });
-                                            })
-                                            .child(
-                                                div()
-                                                    .relative()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .child(download_icon(16., theme::brand()))
-                                                    .child(
-                                                        div()
-                                                            .absolute()
-                                                            .right(px(-2.))
-                                                            .top(px(-2.))
-                                                            .size(px(6.))
-                                                            .rounded_full()
-                                                            .bg(theme::brand()),
-                                                    ),
-                                            ),
-                                    )
-                                })
-                                .child({
-                                    let view = view_for_close.clone();
-                                    div()
-                                        .id("header-about")
-                                        .size(px(30.))
-                                        .rounded_full()
-                                        .bg(theme::hover_subtle())
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_color(theme::foreground())
-                                        .cursor_pointer()
-                                        .hover(|st| st.bg(theme::hover_medium()))
-                                        .on_click(move |_, _window, cx| {
-                                            view.update(cx, |root, cx| {
-                                                root.show_about = true;
-                                                root.show_settings = false;
-                                                root.show_sound_effects = false;
-                                                cx.notify();
-                                            });
-                                        })
-                                        .child(info_icon(16., theme::foreground()))
-                                })
-                                .child({
-                                    let view = view_for_close;
-                                    div()
-                                        .id("header-settings")
-                                        .size(px(30.))
-                                        .rounded_full()
-                                        .bg(theme::hover_subtle())
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_color(theme::foreground())
-                                        .cursor_pointer()
-                                        .hover(|st| st.bg(theme::hover_medium()))
-                                        .on_click(move |_, _window, cx| {
-                                            view.update(cx, |root, cx| {
-                                                root.show_settings = true;
-                                                root.show_about = false;
-                                                root.show_sound_effects = false;
-                                                cx.notify();
-                                            });
-                                        })
-                                        .child(gear_icon(16., theme::foreground()))
-                                }),
-                        ),
-                )
-                .when(!batteries.is_empty(), |el| {
-                    // One row (target): L | R | Case — hug content, no wrap.
-                    el.child(div().mt(px(8.)).flex().items_center().gap_1().children(
-                        batteries.iter().map(|(label, pct)| {
-                            battery_pill(*pct, if label.is_empty() { None } else { Some(label) })
-                        }),
-                    ))
+                        .justify_center()
+                        .text_color(theme::foreground())
+                        .cursor_pointer()
+                        .hover(|st| st.bg(theme::hover_medium()))
+                        .on_click(move |_, _window, cx| {
+                            view.update(cx, |root, cx| {
+                                root.show_about = true;
+                                root.show_settings = false;
+                                root.show_sound_effects = false;
+                                cx.notify();
+                            });
+                        })
+                        .child(info_icon(16., theme::foreground()))
                 })
-                .when(update_progress.is_some() || update_error.is_some(), |el| {
-                    el.child(update_block(update_progress, update_error))
+                .child({
+                    let view = view.clone();
+                    div()
+                        .id("header-settings")
+                        .size(px(30.))
+                        .rounded_full()
+                        .bg(theme::hover_subtle())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(theme::foreground())
+                        .cursor_pointer()
+                        .hover(|st| st.bg(theme::hover_medium()))
+                        .on_click(move |_, _window, cx| {
+                            view.update(cx, |root, cx| {
+                                root.show_settings = true;
+                                root.show_about = false;
+                                root.show_sound_effects = false;
+                                cx.notify();
+                            });
+                        })
+                        .child(gear_icon(16., theme::foreground()))
+                }),
+        )
+        .child(
+            div()
+                .mt_1()
+                .id("device-image-button")
+                .size(px(132.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .shadow(vec![gpui::BoxShadow {
+                    color: gpui::rgba(0x00000040).into(),
+                    offset: gpui::point(px(0.), px(5.)),
+                    blur_radius: px(14.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
+                .hover(|st| st.opacity(0.9))
+                .on_click({
+                    let view = view.clone();
+                    move |_, _, cx| {
+                        view.update(cx, |root, cx| {
+                            root.show_device_info = true;
+                            root.show_sound_effects = false;
+                            root.show_device_settings = false;
+                            root.show_control_settings = false;
+                            root.button_dropdown = None;
+                            cx.notify();
+                        });
+                    }
                 })
+                .child(art),
+        )
+        .child(
+            div()
+                .mt_2()
+                .text_size(px(18.))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(theme::foreground())
+                .child(name.to_string()),
+        )
+        .when(!batteries.is_empty(), |el| {
+            el.child(
+                div()
+                    .mt_2()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_1()
+                    .children(batteries.iter().map(|(label, pct)| {
+                        battery_pill(*pct, if label.is_empty() { None } else { Some(label) })
+                    })),
+            )
+        })
+        .when(update_progress.is_some() || update_error.is_some(), |el| {
+            el.child(update_block(update_progress, update_error))
         })
 }
 
