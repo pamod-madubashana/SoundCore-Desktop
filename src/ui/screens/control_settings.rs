@@ -7,6 +7,7 @@ use gpui::{
 use serde_json::Value;
 
 use super::common::{chevron_down, chevron_left, chevron_up};
+use crate::ui::animation::stepper_value;
 use crate::ui::scale::px;
 use crate::ui::{RootView, data, theme};
 
@@ -203,6 +204,9 @@ fn button_row(
             }
         });
 
+    let idx = options.iter().position(|(oid, _)| oid == current);
+    let index_target = idx.unwrap_or(0) as f32;
+
     let view_toggle = view.clone();
     let id_toggle = id.to_string();
     let mut row = div()
@@ -244,6 +248,7 @@ fn button_row(
                     div()
                         .flex_1()
                         .min_w_0()
+                        .truncate()
                         .text_size(px(12.))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme::foreground())
@@ -252,14 +257,14 @@ fn button_row(
                 .child(
                     div()
                         .flex()
+                        .flex_shrink_0()
                         .items_center()
                         .gap(px(6.))
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme::muted())
-                                .child(current_label),
-                        )
+                        .child(stepper_value(
+                            current_label,
+                            index_target,
+                            SharedString::from(format!("cs-val-{id}")),
+                        ))
                         .child(if expanded {
                             chevron_up(12., theme::muted()).into_any_element()
                         } else {

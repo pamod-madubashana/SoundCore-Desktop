@@ -15,6 +15,8 @@ use crate::ui::theme;
 const TOGGLE_SPRING: SpringConfig = SpringConfig::new(260.0, 26.0, 1.0);
 /// Segmented control: smooth, settles in ~200ms.
 const SEGMENT_SPRING: SpringConfig = SpringConfig::new(240.0, 25.0, 1.0);
+/// Stepper value cross-fade: settles in ~250ms without overshoot.
+const VALUE_SPRING: SpringConfig = SpringConfig::new(300.0, 28.0, 1.0);
 
 /// Animated on/off switch. `key` must be stable and unique per toggle so GPUI
 /// preserves spring state across renders and retargets it when `on` flips.
@@ -121,4 +123,32 @@ pub(crate) fn morphing_pill(
             SpringAnimation::new(LEAD).to(trailing_target),
             |this, phase| this.flex_grow(phase.max(0.0)),
         ))
+}
+
+/// Fixed-width value slot for `− value +` steppers: the label cross-fades
+/// whenever `index` changes (spring keyed by element id, so it starts at the
+/// target on mount and only animates on real changes). `key` must be stable
+/// and unique per row.
+pub(crate) fn stepper_value(
+    text: String,
+    index: f32,
+    key: impl Into<SharedString>,
+) -> impl IntoElement {
+    div()
+        .w(px(76.))
+        .flex_shrink_0()
+        .text_center()
+        .text_size(px(12.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(theme::foreground())
+        .truncate()
+        .with_spring(
+            key.into(),
+            SpringAnimation::new(VALUE_SPRING).to(index),
+            move |this, phase| {
+                let delta = (phase - index).abs().clamp(0.0, 1.0);
+                this.opacity(1.0 - 0.9 * delta)
+            },
+        )
+        .child(text)
 }

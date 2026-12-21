@@ -53,28 +53,45 @@ pub(crate) fn chevron_left(size: f32, color: Hsla) -> impl IntoElement {
         .child("‹")
 }
 
-/// Chevron-down glyph for dropdown rows.
+/// Chevron-down for dropdown rows — a drawn vector stroke, not a font glyph.
 pub(crate) fn chevron_down(size: f32, color: Hsla) -> impl IntoElement {
-    div()
-        .size(px(size))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(color)
-        .text_size(px(size * 1.2))
-        .child("⌄")
+    chevron_stroke(size, color, false)
 }
 
-/// Chevron-up glyph for an open dropdown row.
+/// Chevron-up for an open dropdown row.
 pub(crate) fn chevron_up(size: f32, color: Hsla) -> impl IntoElement {
-    div()
-        .size(px(size))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(color)
-        .text_size(px(size * 1.2))
-        .child("⌃")
+    chevron_stroke(size, color, true)
+}
+
+/// Round-capped V/^ polyline painted via `PathBuilder`, so the indicator reads
+/// as a real icon at any size instead of the `⌄`/`⌃` text glyphs.
+fn chevron_stroke(size: f32, color: Hsla, up: bool) -> impl IntoElement {
+    let (side_y, vertex_y) = if up { (0.62, 0.34) } else { (0.38, 0.66) };
+    div().size(px(size)).child(
+        gpui::canvas(
+            move |_bounds, _window, _cx| (),
+            move |bounds, _, window, _cx| {
+                let at = |nx: f32, ny: f32| {
+                    gpui::point(
+                        bounds.origin.x + px(size * nx),
+                        bounds.origin.y + px(size * ny),
+                    )
+                };
+                let mut path = gpui::PathBuilder::stroke(px(size * 0.15));
+                if let gpui::PathStyle::Stroke(options) = &mut path.style {
+                    options.line_cap = gpui::LineCap::Round;
+                    options.line_join = gpui::LineJoin::Round;
+                }
+                path.move_to(at(0.26, side_y));
+                path.line_to(at(0.50, vertex_y));
+                path.line_to(at(0.74, side_y));
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            },
+        )
+        .size(px(size)),
+    )
 }
 
 /// Section icons extracted from the official Soundcore APK.
