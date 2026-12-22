@@ -14,10 +14,9 @@ pub fn render(
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let view = cx.entity();
-    let _ = root;
     let cfg = crate::get_config(crate::state());
 
-    let general = vec![
+    let mut general = vec![
         toggle_row(&view, "Start at login", cfg.autostart, |c, v| {
             c.autostart = v
         }),
@@ -27,10 +26,15 @@ pub fn render(
             cfg.notify_connect,
             |c, v| c.notify_connect = v,
         ),
-        toggle_row(&view, "Seasonal effects", cfg.seasonal_effects, |c, v| {
-            c.seasonal_effects = v
-        }),
     ];
+    if root.seasonal_snow {
+        general.push(toggle_row(
+            &view,
+            "Seasonal effects",
+            cfg.seasonal_effects,
+            |c, v| c.seasonal_effects = v,
+        ));
+    }
     let config_path = crate::config::resolve_path(None).display().to_string();
     let system = vec![
         action_row("Bluetooth settings", "ms-settings:bluetooth"),
