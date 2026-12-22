@@ -69,13 +69,13 @@ pub fn render(root: &mut RootView, _window: &mut Window, cx: &mut Context<RootVi
                 .pt(px(26.))
                 .child(
                     div()
-                        .size(px(64.))
+                        .size(px(128.))
                         .rounded_2xl()
                         .overflow_hidden()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(project_icon(56.)),
+                        .child(project_icon(112.)),
                 )
                 .child(
                     div()
@@ -109,12 +109,12 @@ pub fn render(root: &mut RootView, _window: &mut Window, cx: &mut Context<RootVi
                         .border_1()
                         .border_color(theme::border_subtle())
                         .overflow_hidden()
-                        .child(link_row("GitHub repository", REPO.to_string()))
+                        .child(link_row("Star on GitHub", REPO.to_string(), "★"))
                         .child(
                             div()
                                 .border_t_1()
                                 .border_color(theme::border_subtle())
-                                .child(link_row("Report an issue", format!("{REPO}/issues/new"))),
+                                .child(link_row("Report an issue", format!("{REPO}/issues/new"), "↗")),
                         ),
                 ),
         )
@@ -156,7 +156,7 @@ fn project_icon(size: f32) -> impl IntoElement {
     gpui::img(img.clone()).size(px(size))
 }
 
-fn link_row(label: &str, url: String) -> impl IntoElement {
+fn link_row(label: &str, url: String, trailing: &'static str) -> impl IntoElement {
     div()
         .id(gpui::SharedString::from(format!("link-{label}")))
         .w_full()
@@ -184,6 +184,6 @@ fn link_row(label: &str, url: String) -> impl IntoElement {
             div()
                 .text_size(px(14.))
                 .text_color(theme::muted())
-                .child("↗"),
+                .child(trailing),
         )
 }
