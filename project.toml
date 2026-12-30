@@ -10,3 +10,99 @@ status = "released"
 [display]
 featured = true
 order = 1
+
+# Content of the project page on pamod.dev
+[page]
+tagline = "Your Soundcore settings, one tray click away. No phone app needed"
+highlights = [
+  "Windows and Linux",
+  "Talks to your device directly over Bluetooth",
+  "A native Rust app that lives in the system tray",
+  "Open source under GPL-3.0",
+]
+
+[[page.screenshots]]
+file = "assets/screenshots/devices.png"
+caption = "The devices screen"
+
+[[page.tabs]]
+title = "Getting started"
+body = """
+1. Pair your device over Bluetooth in your system settings
+2. Launch SoundCore-Desktop. It appears in the system tray
+3. Click the tray icon to open the control panel
+4. Add your device. It is usually detected automatically
+5. Change settings. Each change is written to the device and saved to your profile
+"""
+
+[[page.tabs]]
+title = "Features"
+body = """
+- Reads your device's settings on connect and never overwrites them on its own
+- Live controls for gaming mode, ANC and EQ
+- Changes apply to the device immediately
+- No phone app required once your device is paired
+"""
+
+[[page.tabs.screenshots]]
+file = "assets/screenshots/control.png"
+caption = "Controls"
+
+[[page.tabs.screenshots]]
+file = "assets/screenshots/settings.png"
+caption = "Settings"
+
+[[page.tabs]]
+title = "Supported devices"
+body = """
+- Soundcore A20i
+- Soundcore AeroClip
+- Soundcore C30i
+- Soundcore C50i
+- Soundcore Liberty 2 Pro
+- Soundcore Liberty 2 Pro+
+- Soundcore Liberty 3 Pro
+- Soundcore Liberty 4
+- Soundcore Liberty 4 NC
+- Soundcore Liberty 4 Pro
+- Soundcore Liberty 5
+- Soundcore Liberty 5 Pro Max
+- Soundcore Liberty Air 2 Pro
+- Soundcore Life 2 Neo
+- Soundcore Life A2 NC
+- Soundcore Life Dot 2 NC
+- Soundcore Life Dot 2S
+- Soundcore Life Note 3
+- Soundcore Life Note 3S
+- Soundcore Life P2 Mini
+- Soundcore Life P3
+- Soundcore Life Q35
+- Soundcore Life Tune
+- Soundcore Life Tune Pro
+- Soundcore Motion+
+- Soundcore P20i / P25i / R50i
+- Soundcore P30i / R50i NC
+- Soundcore P31i
+- Soundcore P40i
+- Soundcore Q11i
+- Soundcore Q20i
+- Soundcore Q30 / Life Q30
+- Soundcore R60i NC
+- Soundcore Sleep A30
+- Soundcore Space 2
+- Soundcore Space A40
+- Soundcore Space One
+- Soundcore Space One Pro
+- Soundcore Space Q45
+- Soundcore Sport X20
+- Soundcore V20i
+- Soundcore Vortex
+
+Device not listed? Open Protocol Lab from Settings and attach its report to a GitHub issue.
+"""
+
+[[page.tabs]]
+title = "Disclaimer"
+body = """
+An unofficial community project. It is not affiliated with, endorsed by or sponsored by Soundcore or Anker Innovations. It is built on [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30).
+"""
