@@ -114,7 +114,11 @@ pub fn render(root: &mut RootView, _window: &mut Window, cx: &mut Context<RootVi
                             div()
                                 .border_t_1()
                                 .border_color(theme::border_subtle())
-                                .child(link_row("Report an issue", format!("{REPO}/issues/new"), "↗")),
+                                .child(link_row(
+                                    "Report an issue",
+                                    format!("{REPO}/issues/new"),
+                                    "↗",
+                                )),
                         ),
                 ),
         )
@@ -149,7 +153,7 @@ fn project_icon(size: f32) -> impl IntoElement {
     let img = CACHE.get_or_init(|| {
         let bytes = include_bytes!("../../../assets/icons/icon.png");
         std::sync::Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
+            gpui::ImageFormat::PNG,
             bytes.to_vec(),
         ))
     });

@@ -93,6 +93,7 @@ pub struct RootView {
     /// Whether the seasonal snow window is active (December), fixed for this
     /// window's lifetime; the Settings flag is read live alongside it.
     seasonal_snow: bool,
+    pub glass: crate::platform::glass::WindowGlass,
     settings_cache: HashMap<String, data::SettingsMap>,
     frame_analysis_cache:
         HashMap<(String, String), Option<soundcore_protocol::analysis::FrameAnalysis>>,
@@ -371,6 +372,7 @@ impl RootView {
             nav_direction: 0,
             device_entry_id: 0,
             seasonal_snow: snow::december_active(std::time::SystemTime::now()),
+            glass: crate::platform::glass::WindowGlass::default(),
             settings_cache: HashMap::new(),
             frame_analysis_cache: HashMap::new(),
             _states_task: states_task,
@@ -1022,7 +1024,7 @@ pub(crate) fn load_device_image_url(url: &str) -> Option<std::sync::Arc<gpui::Im
     use base64::Engine as _;
     let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
     let bytes = downscale_png(bytes, 120);
-    let img = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes));
+    let img = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::PNG, bytes));
     let mut cache = device_image_cache().lock().unwrap();
     if cache.len() > 16 {
         cache.clear();
@@ -1178,6 +1180,7 @@ fn arc_str_eq(a: &Option<std::sync::Arc<str>>, b: &Option<std::sync::Arc<str>>) 
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.glass.sync(window, cx, |t| &mut t.glass);
         if self.eq_presets.is_empty() {
             self.reload_eq_presets();
         } else {
@@ -1375,8 +1378,10 @@ impl Render for RootView {
             );
         }
 
-        // Root IS the glass: baked PNG (gradient+glows+sheen+stroke) masked
-        // to rx=28. HWND stays a full transparent host; alpha defines shape.
+        // Root sits over the live HyperGlass backdrop (rf-glass cuts the same
+        // rx=28 corners). When glass is unavailable, the baked rounded PNG is
+        // the fallback shape on the transparent HWND.
+        let glass_shown = self.glass.shown();
         div()
             .id("app-root")
             .track_focus(&self.focus_handle)
@@ -1396,8 +1401,6 @@ impl Render for RootView {
             } else {
                 "Noto Sans"
             })
-            // Dark diagonal base + orange/blue radial glows + panel sheen,
-            // transparent outside rx=28 (matches *_window.svg).
             .child(
                 div()
                     .absolute()
@@ -1405,11 +1408,14 @@ impl Render for RootView {
                     .top(px(0.))
                     .right(px(0.))
                     .bottom(px(0.))
-                    .child(
-                        gpui::img(background::image().clone())
-                            .size_full()
-                            .object_fit(gpui::ObjectFit::Fill),
-                    ),
+                    .when(glass_shown, |el| el.bg(gpui::rgb(0x0d1626).alpha(0.42)))
+                    .when(!glass_shown, |el| {
+                        el.child(
+                            gpui::img(background::image().clone())
+                                .size_full()
+                                .object_fit(gpui::ObjectFit::Fill),
+                        )
+                    }),
             )
             // Snow paints above the glass but below every screen, so text and
             // controls stay crisp and clickable. Cheap flag read: no config

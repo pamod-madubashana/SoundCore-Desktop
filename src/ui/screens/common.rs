@@ -10,7 +10,7 @@ pub(crate) fn soundcore_glyph(size: f32) -> impl IntoElement {
     let img = CACHE.get_or_init(|| {
         let bytes = include_bytes!("../../../assets/soundcore-glyph.png");
         std::sync::Arc::new(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
+            gpui::ImageFormat::PNG,
             bytes.to_vec(),
         ))
     });
@@ -102,13 +102,13 @@ pub(crate) fn eq_image_icon(kind: &str, size: f32) -> impl IntoElement {
     let img = match kind {
         "spatial-icon" => SPATIAL.get_or_init(|| {
             std::sync::Arc::new(gpui::Image::from_bytes(
-                gpui::ImageFormat::Png,
+                gpui::ImageFormat::PNG,
                 include_bytes!("../../../assets/icons/eq_spatial.png").to_vec(),
             ))
         }),
         _ => DEFAULT.get_or_init(|| {
             std::sync::Arc::new(gpui::Image::from_bytes(
-                gpui::ImageFormat::Png,
+                gpui::ImageFormat::PNG,
                 include_bytes!("../../../assets/icons/eq_default.png").to_vec(),
             ))
         }),

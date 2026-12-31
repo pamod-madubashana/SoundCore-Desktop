@@ -1,5 +1,5 @@
-//! Color tokens (Fluent dark palette).
-//! The popup sits on a baked gradient; surfaces are white overlays, not solid fills.
+//! Color tokens (HyperGlass navy palette).
+//! The popup sits on a baked frosted navy wash; surfaces are translucent navy glass.
 
 use gpui::{Hsla, rgb, rgba};
 
@@ -114,34 +114,34 @@ pub fn warning() -> Hsla {
     rgb(0xfbbf24).into()
 }
 
-/// Surface — white 10% (cards over the baked gradient)
+/// Surface — navy glass 65% (cards over the baked frosted wash)
 pub fn surface() -> Hsla {
-    rgba(0xffffff1a).into()
+    rgba(0x162238a6).into()
 }
 
-/// Surface elevated — white 14%
+/// Surface elevated — navy glass 70%
 pub fn surface_elevated() -> Hsla {
-    rgba(0xffffff24).into()
+    rgba(0x1d2b42b3).into()
 }
 
-/// Border subtle — white 12%
+/// Border subtle — slate outline 30%
 pub fn border_subtle() -> Hsla {
-    rgba(0xffffff1f).into()
+    rgba(0x64748b4d).into()
 }
 
-/// Border medium — white 16% (header rule)
+/// Border medium — slate outline 48% (header rule)
 pub fn border_medium() -> Hsla {
-    rgba(0xffffff29).into()
+    rgba(0x64748b7a).into()
 }
 
-/// Border strong — white 22%
+/// Border strong — slate outline 65%
 pub fn border_strong() -> Hsla {
-    rgba(0xffffff38).into()
+    rgba(0x64748ba6).into()
 }
 
-/// Toggle / progress track off — white 14%
+/// Toggle / progress track off — navy glass 60%
 pub fn toggle_off() -> Hsla {
-    rgba(0xffffff24).into()
+    rgba(0x26365299).into()
 }
 
 /// Toggle thumb
@@ -149,24 +149,24 @@ pub fn toggle_thumb() -> Hsla {
     rgb(0xffffff).into()
 }
 
-/// Hover subtle — white 8%
+/// Hover subtle — navy glass 40%
 pub fn hover_subtle() -> Hsla {
-    rgba(0xffffff14).into()
+    rgba(0x26365266).into()
 }
 
-/// Hover medium — white 12%
+/// Hover medium — navy glass 60%
 pub fn hover_medium() -> Hsla {
-    rgba(0xffffff1f).into()
+    rgba(0x26365299).into()
 }
 
-/// Overlay behind segmented controls — black 45%
+/// Overlay behind segmented controls — dark navy 70%
 pub fn overlay_bg() -> Hsla {
-    rgba(0x00000073).into()
+    rgba(0x080e1ab3).into()
 }
 
-/// Popup chrome fill (near-transparent solid over the baked gradient)
+/// Popup chrome fill (near-opaque navy glass over the baked frosted wash)
 pub fn popup_bg() -> Hsla {
-    rgba(0x121214e6).into()
+    rgba(0x0d1626f2).into()
 }
 
 /// Spinner / accent strokes that should read as brand
