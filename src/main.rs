@@ -102,6 +102,7 @@ fn set_window_visible(visible: bool) {
     let st = state();
     st.window_visible.store(visible, Ordering::SeqCst);
     st.worker.state.ui_visible.store(visible, Ordering::SeqCst);
+    let _ = st.worker.state.visibility.send(visible);
 }
 
 fn cancel_pending_hide() {
@@ -431,33 +432,42 @@ async fn os_state_map(
 
 /// Toasts connect/disconnect while the main window is not on screen.
 ///
-/// The window now exists only while visible (created on show, destroyed on
-/// hide — see `show_window_now`/`hide_window_now`), so the RootView poll that
-/// used to detect these changes is gone while hidden. Connectivity here is
-/// OS-level only (`os_connected_blocking`, cached device list — no Bluetooth
-/// signals to the device), checked once per 5 minutes while hidden. While
-/// the window is visible this watcher only keeps its baseline in sync,
-/// silently: the RootView's own diff owns toasts then.
+/// On Windows this is driven entirely by the Bluetooth adapter's
+/// connected-device `DeviceWatcher` events (no BT polling); on Linux it falls
+/// back to the cached D-Bus check on a 5-minute cadence. While the window is
+/// visible this watcher only keeps its baseline in sync, silently: the
+/// RootView's own diff owns toasts then.
 fn spawn_connection_watcher(cx: &mut App) {
     use std::collections::HashMap;
     cx.spawn(async move |cx| {
         let mut prev: HashMap<String, (bool, LightDevice)> =
             os_state_map(cx.background_executor()).await;
-        let mut was_visible = state().window_visible.load(Ordering::SeqCst);
+        let mut visibility = state().worker.state.visibility.subscribe();
+        let mut presence = crate::platform::bt_presence::BtPresence::get().subscribe();
         loop {
-            // Sleep in 5s slices up to the 5-minute cadence, waking early on
-            // a visibility flip so the baseline resyncs promptly on hide/show.
-            let mut waited = Duration::ZERO;
-            loop {
-                cx.background_executor().timer(Duration::from_secs(5)).await;
-                waited += Duration::from_secs(5);
-                let vis = state().window_visible.load(Ordering::SeqCst);
-                if vis != was_visible || waited >= Duration::from_secs(300) {
-                    was_visible = vis;
-                    break;
+            #[cfg(windows)]
+            {
+                tokio::select! {
+                    _ = presence.recv() => {}
+                    _ = visibility.recv() => {}
                 }
             }
-
+            #[cfg(not(windows))]
+            {
+                let _ = &mut presence;
+                let mut waited = Duration::ZERO;
+                loop {
+                    tokio::select! {
+                        _ = cx.background_executor().timer(Duration::from_secs(5)) => {}
+                        _ = visibility.recv() => break,
+                    }
+                    waited += Duration::from_secs(5);
+                    if waited >= Duration::from_secs(300) {
+                        break;
+                    }
+                }
+            }
+            let was_visible = state().window_visible.load(Ordering::SeqCst);
             let cur = os_state_map(cx.background_executor()).await;
             let st = state();
             let notify = !was_visible && st.config.lock().unwrap().notify_connect;
@@ -1511,6 +1521,7 @@ fn spawn_auto_detect(cx: &App) {
 pub fn run() {
     init_logging();
     platform::glass::init();
+    platform::bt_presence::BtPresence::init();
 
     // Second launch (Linux socket / Windows named mutex+event): signal the
     // primary to show its window and exit. Must run before worker/config
