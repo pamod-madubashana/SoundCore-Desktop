@@ -106,10 +106,10 @@ fn bake_device_thumbnail(src: &str, dest: &Path) -> String {
         .replace('\\', "/")
 }
 
-/// Bake the window background PNG into OUT_DIR/background.png. Render
-/// parameters must match the old runtime renderer in src/ui/background.rs:
-/// 400x560 logical @ scale 1.8 (720x1008, fits a 1024x1024 atlas tile),
-/// corner radius 28 (shell::CORNER_RADIUS).
+/// Bake the HyperGlass-style frosted navy background PNG into
+/// OUT_DIR/background.png: 400x560 logical @ scale 1.8 (720x1008, fits a
+/// 1024x1024 atlas tile), corner radius 28 (shell::CORNER_RADIUS). The
+/// alpha mask preserves the rounded popup shape on the transparent HWND.
 fn bake_background(out_dir: &str) {
     const W: usize = 400;
     const H: usize = 560;
@@ -175,12 +175,27 @@ fn bake_background(out_dir: &str) {
     fn add_sheen(buf: &mut [u8], w: usize, h: usize) {
         for y in 0..h {
             let t = y as f32 / h as f32;
-            let a = 0.10 + (0.04 - 0.10) * t;
+            let a = 0.065 + (0.02 - 0.065) * t;
             for x in 0..w {
                 let i = (y * w + x) * 4;
                 for c in 0..3 {
                     let base = buf[i + c] as f32;
                     buf[i + c] = (base + (255.0 - base) * a) as u8;
+                }
+            }
+        }
+    }
+
+    fn add_frost_grain(buf: &mut [u8], w: usize, h: usize) {
+        for y in 0..h {
+            for x in 0..w {
+                let mut hash =
+                    (x as u32).wrapping_mul(374761393) ^ (y as u32).wrapping_mul(668265263);
+                hash = (hash ^ (hash >> 13)).wrapping_mul(1274126177);
+                let delta = (((hash ^ (hash >> 16)) & 255) as f32 / 255.0 - 0.5) * 5.0;
+                let i = (y * w + x) * 4;
+                for c in 0..3 {
+                    buf[i + c] = (buf[i + c] as f32 + delta).clamp(0.0, 255.0) as u8;
                 }
             }
         }
@@ -218,9 +233,9 @@ fn bake_background(out_dir: &str) {
     let w = (W as f32 * SCALE) as usize;
     let h = (H as f32 * SCALE) as usize;
     let mut buf = vec![0u8; w * h * 4];
-    let c0 = (0x0bu8, 0x0fu8, 0x1au8);
-    let c1 = (0x14u8, 0x1au8, 0x2eu8);
-    let c2 = (0x1bu8, 0x10u8, 0x33u8);
+    let c0 = (0x0bu8, 0x11u8, 0x1du8);
+    let c1 = (0x0du8, 0x16u8, 0x26u8);
+    let c2 = (0x12u8, 0x1du8, 0x30u8);
     for y in 0..h {
         for x in 0..w {
             let t = (x as f32 / w as f32 + y as f32 / h as f32) * 0.5;
@@ -238,9 +253,10 @@ fn bake_background(out_dir: &str) {
             buf[i + 3] = 255u8;
         }
     }
-    add_glow(&mut buf, w, h, 0.175, 0.875, 0.60, (0xff, 0x7a, 0x45), 0.33);
-    add_glow(&mut buf, w, h, 0.875, 0.075, 0.60, (0x5b, 0x8c, 0xff), 0.35);
+    add_glow(&mut buf, w, h, 0.875, 0.10, 0.62, (0x60, 0xcd, 0xff), 0.18);
+    add_glow(&mut buf, w, h, 0.12, 0.90, 0.65, (0x5b, 0x8c, 0xff), 0.20);
     add_sheen(&mut buf, w, h);
+    add_frost_grain(&mut buf, w, h);
     mask_rounded_rect(&mut buf, w, h);
 
     let mut out = Vec::new();
