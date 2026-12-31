@@ -29,7 +29,7 @@ use soundcore_protocol::{
 };
 use strum::VariantArray;
 use tokio::{
-    sync::mpsc,
+    sync::{broadcast, mpsc},
     task::JoinHandle,
     time::{sleep, timeout},
 };
@@ -50,7 +50,6 @@ pub struct DeviceState {
     pub capabilities: Option<soundcore_protocol::DeviceCapabilities>,
 }
 
-#[derive(Default)]
 pub struct SharedState {
     /// Whether the main window is on screen (set from the UI shell via
     /// `set_window_visible`). Drives the poll cadence: visible = current
@@ -64,6 +63,28 @@ pub struct SharedState {
     pub capture_frames: Mutex<VecDeque<soundcore_protocol::analysis::CapturedFrameDto>>,
     pub capture_active: Mutex<bool>,
     pub capture_started: Mutex<Option<std::time::Instant>>,
+    /// Fires whenever a device's published state changes (UI wakes immediately).
+    pub changes: broadcast::Sender<()>,
+    /// Fires whenever `ui_visible` flips (worker sessions wake immediately).
+    pub visibility: broadcast::Sender<bool>,
+}
+
+impl Default for SharedState {
+    fn default() -> Self {
+        let (changes, _) = broadcast::channel(64);
+        let (visibility, _) = broadcast::channel(8);
+        Self {
+            ui_visible: AtomicBool::new(false),
+            devices: Mutex::new(HashMap::new()),
+            scan_results: Mutex::new(Vec::new()),
+            scanning: Mutex::new(false),
+            capture_frames: Mutex::new(VecDeque::new()),
+            capture_active: Mutex::new(false),
+            capture_started: Mutex::new(None),
+            changes,
+            visibility,
+        }
+    }
 }
 
 /// Best-effort Bluetooth-name -> model guess for zero-config auto-detect.
@@ -460,8 +481,16 @@ fn spawn_devices(
 }
 
 fn set_device_state(state: &SharedState, mac: MacAddr6, f: impl FnOnce(&mut DeviceState)) {
-    let mut map = state.devices.lock().unwrap();
-    f(map.entry(mac).or_default());
+    let changed = {
+        let mut map = state.devices.lock().unwrap();
+        let s = map.entry(mac).or_default();
+        let before = (s.connected, s.snapshot.is_some(), s.message.clone());
+        f(s);
+        before != (s.connected, s.snapshot.is_some(), s.message.clone())
+    };
+    if changed {
+        let _ = state.changes.send(());
+    }
 }
 
 /// Retry pacing for present-but-unconnected devices: 0 → 5s → 10s → 20s →
@@ -492,15 +521,38 @@ enum WaitOutcome {
     Commands,
     /// The command channel closed — the task is being replaced.
     Closed,
+    /// A Bluetooth adapter connected-device event arrived.
+    Presence,
+    /// Window visibility changed.
+    Visibility,
 }
 
-/// Waits up to `dur` but returns early when a device command arrives (stashed
-/// into `pending` so nothing is lost) or the channel closes. Used for every
-/// not-connected wait so queued UI writes interrupt long backoffs promptly.
+/// Subscriptions to process-wide state signals, owned by one device task.
+struct WaitSignals {
+    presence: Option<broadcast::Receiver<()>>,
+    visibility: broadcast::Receiver<bool>,
+}
+
+impl WaitSignals {
+    fn new(state: &SharedState) -> Self {
+        let presence = crate::platform::bt_presence::BtPresence::get()
+            .ready()
+            .then(|| crate::platform::bt_presence::BtPresence::get().subscribe());
+        Self {
+            presence,
+            visibility: state.visibility.subscribe(),
+        }
+    }
+}
+
+/// Waits up to `dur` but returns early on a device command (stashed into
+/// `pending`), a Bluetooth connected-list change, or a visibility flip.
 async fn wait_for_commands(
+    state: &SharedState,
     rx: &mut mpsc::UnboundedReceiver<DeviceCommand>,
-    dur: Duration,
     pending: &mut Vec<DeviceCommand>,
+    signals: &mut WaitSignals,
+    dur: Duration,
 ) -> WaitOutcome {
     tokio::select! {
         _ = sleep(dur) => WaitOutcome::Elapsed,
@@ -516,49 +568,41 @@ async fn wait_for_commands(
             }
             WaitOutcome::Commands
         }
-    }
-}
-
-/// Like `wait_for_commands`, but sleeps in ≤5s slices and returns early with
-/// `Commands` when window visibility flips, so a long hidden-state wait
-/// (5 minutes) reacts promptly when the user opens the window. Slices are
-/// pure local flag reads — no Bluetooth traffic.
-async fn wait_sliced(
-    state: &SharedState,
-    rx: &mut mpsc::UnboundedReceiver<DeviceCommand>,
-    pending: &mut Vec<DeviceCommand>,
-    mut dur: Duration,
-) -> WaitOutcome {
-    loop {
-        if dur.is_zero() {
-            return WaitOutcome::Elapsed;
+        event = async {
+            match &mut signals.presence {
+                Some(r) => Some(r.recv().await),
+                None => std::future::pending().await,
+            }
+        } => {
+            let _ = event;
+            WaitOutcome::Presence
         }
-        let slice = dur.min(Duration::from_secs(5));
-        let was_visible = state.ui_visible.load(Ordering::SeqCst);
-        match wait_for_commands(rx, slice, pending).await {
-            WaitOutcome::Closed => return WaitOutcome::Closed,
-            WaitOutcome::Commands => return WaitOutcome::Commands,
-            WaitOutcome::Elapsed => {
-                if state.ui_visible.load(Ordering::SeqCst) != was_visible {
-                    return WaitOutcome::Commands;
-                }
-                dur -= slice;
+        event = signals.visibility.recv() => {
+            let visible = match event {
+                Ok(v) => v,
+                Err(broadcast::error::RecvError::Lagged(_)) => state.ui_visible.load(Ordering::SeqCst),
+                Err(broadcast::error::RecvError::Closed) => state.ui_visible.load(Ordering::SeqCst),
+            };
+            if visible != state.ui_visible.load(Ordering::SeqCst) {
+                WaitOutcome::Visibility
+            } else {
+                WaitOutcome::Elapsed
             }
         }
     }
 }
 
 /// Waits until an RFCOMM connect attempt is warranted. Connectivity is always
-/// decided at OS level (`is_device_still_connected`: cached Bluetooth device
-/// list, no signals sent to the device); only the cadence differs:
-/// visible → re-check every `poll`, hidden → every 5 minutes. Returns false
-/// if the command channel closed (task replaced).
+/// decided from the OS Bluetooth adapter's connected-device list (event-driven
+/// on Windows, no polling); `dur` is only a safety fallback timer with no BT
+/// I/O. Returns false if the command channel closed (task replaced).
 async fn wait_until_should_connect(
     state: &SharedState,
     mac: MacAddr6,
     rx: &mut mpsc::UnboundedReceiver<DeviceCommand>,
     pending: &mut Vec<DeviceCommand>,
     poll: Duration,
+    signals: &mut WaitSignals,
 ) -> bool {
     loop {
         let os_connected = is_device_still_connected(mac).await;
@@ -583,9 +627,12 @@ async fn wait_until_should_connect(
         }
         let visible = state.ui_visible.load(Ordering::SeqCst);
         let dur = if visible { poll } else { HIDDEN_POLL_INTERVAL };
-        match wait_sliced(state, rx, pending, dur).await {
+        match wait_for_commands(state, rx, pending, signals, dur).await {
             WaitOutcome::Closed => return false,
-            WaitOutcome::Commands | WaitOutcome::Elapsed => {}
+            WaitOutcome::Commands
+            | WaitOutcome::Elapsed
+            | WaitOutcome::Presence
+            | WaitOutcome::Visibility => {}
         }
     }
 }
@@ -624,6 +671,7 @@ async fn device_loop(
     let apply_delay = Duration::from_secs(dev.apply_delay_seconds);
     let mut backoff = Duration::ZERO;
     let mut pending: Vec<DeviceCommand> = Vec::new();
+    let mut signals = WaitSignals::new(&state);
 
     loop {
         // Keep any existing snapshot here — `wait_until_should_connect`
@@ -640,7 +688,8 @@ async fn device_loop(
         // Never send SDP/RFCOMM connect attempts just to find out whether the
         // earbuds are there — wait until the OS reports them connected.
         // Cadence: `poll` while visible, 5 minutes while hidden.
-        if !wait_until_should_connect(&state, mac, &mut rx, &mut pending, poll).await {
+        if !wait_until_should_connect(&state, mac, &mut rx, &mut pending, poll, &mut signals).await
+        {
             return;
         }
 
@@ -670,7 +719,15 @@ async fn device_loop(
                         s.message = "connected (profile read from device)".into();
                     });
 
-                    if connected_session(device.as_ref(), &mut rx, &state, mac, &mut pending).await
+                    if connected_session(
+                        device.as_ref(),
+                        &mut rx,
+                        &state,
+                        mac,
+                        &mut pending,
+                        &mut signals,
+                    )
+                    .await
                     {
                         tracing::debug!("connected_session returned for {mac}, task replaced");
                         return; // channel dropped -> task replaced
@@ -706,19 +763,31 @@ async fn device_loop(
                     // top would immediately reconnect — sleep the full hidden
                     // cadence first (sliced, so opening the window or a queued
                     // command wakes us promptly).
-                    match wait_sliced(&state, &mut rx, &mut pending, HIDDEN_POLL_INTERVAL).await {
+                    match wait_for_commands(
+                        &state,
+                        &mut rx,
+                        &mut pending,
+                        &mut signals,
+                        HIDDEN_POLL_INTERVAL,
+                    )
+                    .await
+                    {
                         WaitOutcome::Closed => return,
-                        WaitOutcome::Commands | WaitOutcome::Elapsed => {}
+                        WaitOutcome::Commands
+                        | WaitOutcome::Elapsed
+                        | WaitOutcome::Presence
+                        | WaitOutcome::Visibility => {}
                     }
                 }
             }
             Ok(Err(err)) => {
                 tracing::warn!("connection to {mac} failed: {err:#}");
                 backoff = next_backoff(backoff, CONNECT_BACKOFF_BASE, CONNECT_BACKOFF_CAP);
-                match wait_sliced(
+                match wait_for_commands(
                     &state,
                     &mut rx,
                     &mut pending,
+                    &mut signals,
                     if state.ui_visible.load(Ordering::SeqCst) {
                         poll.max(backoff)
                     } else {
@@ -729,16 +798,17 @@ async fn device_loop(
                 {
                     WaitOutcome::Closed => return,
                     WaitOutcome::Commands => backoff = Duration::ZERO,
-                    WaitOutcome::Elapsed => {}
+                    WaitOutcome::Elapsed | WaitOutcome::Presence | WaitOutcome::Visibility => {}
                 }
             }
             Err(_) => {
                 tracing::debug!("connection to {mac} timed out after 10s");
                 backoff = next_backoff(backoff, CONNECT_BACKOFF_BASE, CONNECT_BACKOFF_CAP);
-                match wait_sliced(
+                match wait_for_commands(
                     &state,
                     &mut rx,
                     &mut pending,
+                    &mut signals,
                     if state.ui_visible.load(Ordering::SeqCst) {
                         poll.max(backoff)
                     } else {
@@ -749,7 +819,7 @@ async fn device_loop(
                 {
                     WaitOutcome::Closed => return,
                     WaitOutcome::Commands => backoff = Duration::ZERO,
-                    WaitOutcome::Elapsed => {}
+                    WaitOutcome::Elapsed | WaitOutcome::Presence | WaitOutcome::Visibility => {}
                 }
             }
         }
@@ -794,6 +864,7 @@ async fn connected_session(
     state: &SharedState,
     mac: MacAddr6,
     pending: &mut Vec<DeviceCommand>,
+    signals: &mut WaitSignals,
 ) -> bool {
     let queued = std::mem::take(pending);
     for cmd in queued {
@@ -803,8 +874,8 @@ async fn connected_session(
     }
     let mut conn = device.connection_status();
     let mut changes = device.watch_for_changes();
-    // Periodic presence check: every 5 s verify the device is still in the OS
-    // connected-devices list (AQS cache query, no RFCOMM I/O).
+    // On Windows the DeviceWatcher drives presence with events; platforms
+    // without a watcher keep a 5s local check as a safety net.
     let mut presence_check = tokio::time::interval(Duration::from_secs(5));
     presence_check.tick().await; // consume first immediate tick
     let mut capture_poll = tokio::time::interval(Duration::from_secs(2));
@@ -840,17 +911,41 @@ async fn connected_session(
                     let _ = device.request_state().await;
                 }
             }
-            _ = presence_check.tick() => {
+            event = async {
+                match &mut signals.presence {
+                    Some(r) => Some(r.recv().await),
+                    None => std::future::pending().await,
+                }
+            } => {
+                let _ = event;
                 if !state.ui_visible.load(Ordering::SeqCst) {
-                    // Window hidden: end the RFCOMM session (≤5s after hide)
-                    // and fall back to the 5-minute OS-level cycle.
                     tracing::debug!("window hidden: ending session for {mac}");
                     return false;
                 }
                 if is_device_still_connected(mac).await {
-                    tracing::trace!("presence check: {mac} still connected");
+                    tracing::trace!("bt adapter list: {mac} still connected");
                     publish_snapshot(device, state, mac);
                 } else {
+                    tracing::debug!("bt adapter list: {mac} disconnected");
+                    return false;
+                }
+            }
+            event = signals.visibility.recv() => {
+                let visible = match event {
+                    Ok(v) => v,
+                    Err(_) => state.ui_visible.load(Ordering::SeqCst),
+                };
+                if !visible {
+                    tracing::debug!("window hidden: ending session for {mac}");
+                    return false;
+                }
+            }
+            _ = presence_check.tick(), if signals.presence.is_none() => {
+                if !state.ui_visible.load(Ordering::SeqCst) {
+                    tracing::debug!("window hidden: ending session for {mac}");
+                    return false;
+                }
+                if !is_device_still_connected(mac).await {
                     tracing::warn!("presence check: {mac} no longer in connected devices list");
                     return false;
                 }
@@ -871,6 +966,9 @@ static SESSION: tokio::sync::OnceCell<bluer::Session> = tokio::sync::OnceCell::c
 /// and as the in-session presence check (`connected_session`).
 #[cfg(target_os = "windows")]
 fn os_connected_windows_blocking(mac: MacAddr6) -> bool {
+    if let Some(connected) = crate::platform::bt_presence::BtPresence::get().is_connected(mac) {
+        return connected;
+    }
     use windows::{
         Devices::{
             Bluetooth::{BluetoothConnectionStatus, BluetoothDevice},
@@ -915,6 +1013,9 @@ fn os_connected_windows_blocking(mac: MacAddr6) -> bool {
 
 #[cfg(target_os = "windows")]
 async fn is_device_still_connected(mac: MacAddr6) -> bool {
+    if let Some(connected) = crate::platform::bt_presence::BtPresence::get().is_connected(mac) {
+        return connected;
+    }
     tokio::task::spawn_blocking(move || os_connected_windows_blocking(mac))
         .await
         .unwrap_or(true)
