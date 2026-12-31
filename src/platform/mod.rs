@@ -1,5 +1,6 @@
 //! Platform detection, window/shell helpers, and Windows accent color.
 
+pub mod bt_presence;
 pub mod glass;
 pub mod shell;
 
