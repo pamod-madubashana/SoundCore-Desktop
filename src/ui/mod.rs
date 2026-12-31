@@ -98,6 +98,7 @@ pub struct RootView {
     frame_analysis_cache:
         HashMap<(String, String), Option<soundcore_protocol::analysis::FrameAnalysis>>,
     _states_task: Task<()>,
+    _instant_task: Task<()>,
     _bt_task: Task<()>,
     _update_task: Task<()>,
 }
@@ -199,6 +200,25 @@ impl RootView {
                         .ok();
                     })
                     .detach();
+                }
+            }
+        });
+
+        // Instant UI refresh on worker state changes (connect/disconnect,
+        // snapshot publish). The 900ms poll above stays as a local fallback.
+        let instant_task: Task<()> = cx.spawn(async move |this, cx| {
+            let mut rx = state().worker.state.changes.subscribe();
+            loop {
+                match rx.recv().await {
+                    Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let next = get_states(state());
+                        let _ = this.update(&mut *cx, |view, cx| {
+                            if view.apply_states(next, cx) {
+                                cx.notify();
+                            }
+                        });
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
         });
@@ -376,6 +396,7 @@ impl RootView {
             settings_cache: HashMap::new(),
             frame_analysis_cache: HashMap::new(),
             _states_task: states_task,
+            _instant_task: instant_task,
             _bt_task: bt_task,
             _update_task: update_task,
         };
