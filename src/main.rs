@@ -1140,7 +1140,7 @@ fn open_notification_window(
     };
 
     let layer_kind = shell::placement_kind("soundcore-notification", shell::MARGIN_Y);
-    let handle = match cx.open_window(
+    let handle = match cx.open_window_sync(
         options(layer_kind.clone().unwrap_or(WindowKind::PopUp)),
         build(notification.clone()),
     ) {
@@ -1148,7 +1148,7 @@ fn open_notification_window(
         Err(err) if layer_kind.is_some() && shell::is_layer_shell_unsupported(&err) => {
             shell::set_layer_shell_enabled(false);
             tracing::info!("compositor rejected layer-shell; falling back to positioned popup");
-            cx.open_window(options(WindowKind::PopUp), build(notification))?
+            cx.open_window_sync(options(WindowKind::PopUp), build(notification))?
         }
         Err(err) => return Err(err),
     };
@@ -1403,7 +1403,7 @@ fn open_main_window(cx: &mut App) -> gpui::Result<gpui::WindowHandle<ui::RootVie
     // what place the window.
     let layer_kind = shell::placement_kind("soundcore-desktop", shell::MARGIN_Y);
     let started = std::time::Instant::now();
-    let handle = match cx.open_window(
+    let handle = match cx.open_window_sync(
         options(layer_kind.clone().unwrap_or(WindowKind::PopUp)),
         &build,
     ) {
@@ -1411,7 +1411,7 @@ fn open_main_window(cx: &mut App) -> gpui::Result<gpui::WindowHandle<ui::RootVie
         Err(err) if layer_kind.is_some() && shell::is_layer_shell_unsupported(&err) => {
             shell::set_layer_shell_enabled(false);
             tracing::info!("compositor rejected layer-shell; falling back to positioned popup");
-            cx.open_window(options(WindowKind::PopUp), &build)?
+            cx.open_window_sync(options(WindowKind::PopUp), &build)?
         }
         Err(err) => return Err(err),
     };
@@ -1510,6 +1510,7 @@ fn spawn_auto_detect(cx: &App) {
 
 pub fn run() {
     init_logging();
+    platform::glass::init();
 
     // Second launch (Linux socket / Windows named mutex+event): signal the
     // primary to show its window and exit. Must run before worker/config
