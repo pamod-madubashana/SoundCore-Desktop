@@ -1,5 +1,6 @@
 //! Platform detection, window/shell helpers, and Windows accent color.
 
+pub mod glass;
 pub mod shell;
 
 #[cfg(target_os = "linux")]
